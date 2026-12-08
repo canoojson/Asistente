@@ -1,0 +1,6 @@
+# Ajustes personales de Xcode
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+.DS_Store

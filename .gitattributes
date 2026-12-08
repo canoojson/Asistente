@@ -1,0 +1,3 @@
+# El ID de equipo de Apple no se sube: el filtro "equipo" lo vacía al hacer commit
+# y lo vuelve a poner al sacar el fichero (git config equipo.id <TU_ID>).
+*.xcproj filter=equipo
