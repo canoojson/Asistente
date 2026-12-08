@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Para escuchar lo que le dices al asistente</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Para consultar tu agenda y crear eventos cuando se lo pides al asistente</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Para crear recordatorios cuando se lo pides al asistente</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Para encontrar el teléfono de la persona a la que quieres mandar un mensaje</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Para controlar Música, Spotify y Mensajes (reproducir, pausar, enviar iMessage) y el volumen</string>
+</dict>
+</plist>

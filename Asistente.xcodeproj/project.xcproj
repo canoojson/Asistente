@@ -10,9 +10,49 @@
       "Base",
     ],
   },
-  "files": [
-    { "kind": "folder", "path": "Asistente", "target-membership": [ "Asistente" ] },
+  "packages": [
     {
+      "kind": "remote",
+      "repository": "https://github.com/sindresorhus/KeyboardShortcuts",
+      "version": {
+        "up-to-next-major-version": "3.1.0",
+      },
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/ml-explore/mlx-swift-lm",
+      "version": {
+        "up-to-next-minor-version": "3.33.0",
+      },
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/huggingface/swift-huggingface",
+      "version": {
+        "up-to-next-major-version": "1.0.2",
+      },
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/huggingface/swift-transformers",
+      "version": {
+        "up-to-next-major-version": "1.4.0",
+      },
+    },
+  ],
+  "files": [
+    {
+      "kind": "folder",
+      "path": "Asistente",
+      "target-membership": [
+        "Asistente",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "Asistente",
+          "exclusions": [
+            "Info.plist",
+          ],
+        },
+      ],
+    }, {
       "kind": "group",
       "name": "Products",
       "children": [
@@ -31,27 +71,75 @@
         "frameworks",
         "resources",
       ],
+      "package-product-members": [
+        {
+          "package": "KeyboardShortcuts",
+          "product-name": "KeyboardShortcuts",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "mlx-swift-lm",
+          "product-name": "MLXFoundationModels",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "mlx-swift-lm",
+          "product-name": "MLXHuggingFace",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "mlx-swift-lm",
+          "product-name": "MLXLLM",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "mlx-swift-lm",
+          "product-name": "MLXLMCommon",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "swift-huggingface",
+          "product-name": "HuggingFace",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "swift-transformers",
+          "product-name": "Tokenizers",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
       "build-settings": {
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+        "AUTOMATION_APPLE_EVENTS": "YES",
         "CODE_SIGN_STYLE": "Automatic",
         "COMBINE_HIDPI_IMAGES": "YES",
         "CURRENT_PROJECT_VERSION": "1",
+        "DEAD_CODE_STRIPPING": "YES",
         "DEVELOPMENT_TEAM": "",
-        "ENABLE_APP_SANDBOX": "YES",
+        "ENABLE_APP_SANDBOX": "NO",
         "ENABLE_HARDENED_RUNTIME": "YES",
         "ENABLE_PREVIEWS": "YES",
-        "ENABLE_USER_SELECTED_FILES": "readonly",
+        "ENABLE_RESOURCE_ACCESS_AUDIO_INPUT": "YES",
+        "ENABLE_RESOURCE_ACCESS_CALENDARS": "YES",
+        "ENABLE_RESOURCE_ACCESS_CAMERA": "NO",
+        "ENABLE_RESOURCE_ACCESS_CONTACTS": "YES",
+        "ENABLE_RESOURCE_ACCESS_LOCATION": "NO",
+        "ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY": "NO",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "Asistente/Info.plist",
+        "INFOPLIST_KEY_LSUIElement": "YES",
         "INFOPLIST_KEY_NSHumanReadableCopyright": "",
+        "INFOPLIST_KEY_NSSpeechRecognitionUsageDescription": "Para convertir tu voz en texto en el Mac",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
           "@executable_path/../Frameworks",
         ],
+        "MACOSX_DEPLOYMENT_TARGET": "27.0",
         "MARKETING_VERSION": "1.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "canoojson.Asistente",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "REGISTER_APP_GROUPS": "YES",
+        "RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES": "NO",
+        "RUNTIME_EXCEPTION_ALLOW_JIT": "NO",
+        "RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY": "NO",
+        "RUNTIME_EXCEPTION_DEBUGGING_TOOL": "NO",
+        "RUNTIME_EXCEPTION_DISABLE_EXECUTABLE_PAGE_PROTECTION": "NO",
+        "RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION": "NO",
         "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
         "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
         "SWIFT_DEFAULT_ACTOR_ISOLATION": "MainActor",
@@ -93,6 +181,7 @@
     "CLANG_WARN_UNREACHABLE_CODE": "YES",
     "CLANG_WARN__DUPLICATE_METHOD_MATCH": "YES",
     "COPY_PHASE_STRIP": "NO",
+    "DEAD_CODE_STRIPPING": "YES",
     "DEBUG_INFORMATION_FORMAT[config=Debug]": "dwarf",
     "DEBUG_INFORMATION_FORMAT[config=Release]": "dwarf-with-dsym",
     "DEVELOPMENT_TEAM": "",
@@ -121,6 +210,7 @@
     "MTL_FAST_MATH": "YES",
     "ONLY_ACTIVE_ARCH[config=Debug]": "YES",
     "SDKROOT": "macosx",
+    "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
     "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug]": "DEBUG $(inherited)",
     "SWIFT_COMPILATION_MODE[config=Release]": "wholemodule",
     "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",

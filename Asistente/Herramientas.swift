@@ -1,0 +1,387 @@
+//
+//  Herramientas.swift
+//  Asistente
+//
+//  Las "manos" del asistente: herramientas (Tool) que el modelo puede llamar.
+//  Sirven igual para el modelo de Apple que para el de MLX, porque los dos
+//  se usan a través de LanguageModelSession.
+//
+//  Los Tool son `nonisolated` (se llaman desde fuera del hilo principal);
+//  cuando tocan AppKit, EventKit o AppleScript saltan al MainActor.
+//
+
+import AppKit
+import EventKit
+import FoundationModels
+
+enum Herramientas {
+    static var todas: [any Tool] {
+        [AbrirApp(), ControlarMusica(), CambiarVolumen(), CrearRecordatorio(),
+         CrearEvento(), ConsultarAgenda(), EjecutarAtajo(), PonerTemporizador(), EnviarMensaje()]
+    }
+
+    /// Para que el temporizador pueda hablar cuando acaba (lo rellena AppState).
+    static var avisar: (String) -> Void = { print($0) }
+}
+
+/// Freno contra bucles: el modelo pequeño a veces encadena llamadas sin fin
+/// (abre Safari, y Notas, y Calendario…) hasta llenar su contexto.
+/// En cada petición: no repite la misma llamada y hace como mucho `maximo`.
+/// Si aun así insiste, se aborta la respuesta (lanzando `Turno.Bucle`) y Cerebro contesta "Hecho".
+enum Turno {
+    struct Bucle: Error {}
+
+    private static var hechas: [String] = []
+    private static var rechazos = 0
+    private static let maximo = 3
+
+    static var algoHecho: Bool { !hechas.isEmpty }
+    /// Si esta petición se ha abortado por bucle.
+    private(set) static var cortado = false
+
+    static func empezar() {
+        hechas = []
+        rechazos = 0
+        cortado = false
+    }
+
+    /// nil si se puede ejecutar; si no, el texto que recibe el modelo en lugar del resultado.
+    static func permitir(_ llamada: String) throws -> String? {
+        print("🔧 \(llamada)")
+        if hechas.contains(llamada) || hechas.count >= maximo {
+            rechazos += 1
+            if rechazos > 1 {
+                cortado = true
+                throw Bucle()
+            }
+            return "Esto ya está hecho. No llames a más herramientas: contesta al usuario en una frase."
+        }
+        hechas.append(llamada)
+        return nil
+    }
+}
+
+// MARK: - Abrir apps
+
+nonisolated struct AbrirApp: Tool {
+    let name = "abrirApp"
+    let description = "Abre una aplicación del Mac por su nombre."
+
+    @Generable nonisolated struct Arguments {
+        @Guide(description: "Nombre de la aplicación, por ejemplo Safari, Calendario, Notas o Ajustes del Sistema")
+        let nombre: String
+    }
+
+    @concurrent func call(arguments: Arguments) async throws -> String {
+        if let alto = try await Turno.permitir("\(name): \(arguments)") { return alto }
+        guard let url = Apps.buscar(arguments.nombre) else {
+            return "No encuentro ninguna app llamada \(arguments.nombre)."
+        }
+        let nombre = Apps.nombreEnEspanol(url) ?? url.deletingPathExtension().lastPathComponent
+        do {
+            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
+            return "Hecho: \(nombre) abierta."
+        } catch {
+            print("No se pudo abrir \(nombre): \(error)")
+            return "No he podido abrir \(nombre)."
+        }
+    }
+}
+
+nonisolated enum Apps {
+    private static let carpetas = [
+        "/Applications", "/Applications/Utilities",
+        "/System/Applications", "/System/Applications/Utilities",
+        NSHomeDirectory() + "/Applications",
+    ]
+
+    /// Busca por nombre visible (en castellano: "Calendario", "Música"…) o por nombre de fichero.
+    static func buscar(_ nombre: String) -> URL? {
+        let buscado = normalizar(nombre)
+        var candidatas: [(url: URL, nombres: [String])] = []
+        for carpeta in carpetas {
+            let urls = (try? FileManager.default.contentsOfDirectory(
+                at: URL(fileURLWithPath: carpeta), includingPropertiesForKeys: nil)) ?? []
+            for url in urls where url.pathExtension == "app" {
+                let fichero = url.deletingPathExtension().lastPathComponent
+                var nombres = [normalizar(fichero)]
+                if let espanol = nombreEnEspanol(url) { nombres.append(normalizar(espanol)) }
+                candidatas.append((url, nombres))
+            }
+        }
+        return candidatas.first { $0.nombres.contains(buscado) }?.url
+            ?? candidatas.first { $0.nombres.contains { $0.hasPrefix(buscado) } }?.url
+            ?? candidatas.first { $0.nombres.contains { $0.contains(buscado) } }?.url
+    }
+
+    /// Nombre de la app en castellano ("Calculator" → "Calculadora").
+    /// No sirve FileManager.displayName: devuelve el idioma de *nuestra* app, que no está localizada.
+    static func nombreEnEspanol(_ app: URL) -> String? {
+        let recursos = app.appendingPathComponent("Contents/Resources")
+        // Apps de Apple: un .loctable con todos los idiomas.
+        if let tabla = NSDictionary(contentsOf: recursos.appendingPathComponent("InfoPlist.loctable")),
+           let es = (tabla["es"] ?? tabla["es_ES"]) as? [String: Any],
+           let nombre = (es["CFBundleDisplayName"] ?? es["CFBundleName"]) as? String {
+            return nombre
+        }
+        // Resto: es.lproj/InfoPlist.strings.
+        for carpeta in ["es.lproj", "es_ES.lproj", "Spanish.lproj"] {
+            if let tabla = NSDictionary(contentsOf: recursos.appendingPathComponent("\(carpeta)/InfoPlist.strings")),
+               let nombre = (tabla["CFBundleDisplayName"] ?? tabla["CFBundleName"]) as? String {
+                return nombre
+            }
+        }
+        return nil
+    }
+
+    static func normalizar(_ s: String) -> String {
+        s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .init(identifier: "es_ES"))
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+    }
+}
+
+// MARK: - Música y volumen
+
+nonisolated struct ControlarMusica: Tool {
+    let name = "controlarMusica"
+    let description = "Controla la música (app Música o Spotify): reproducir, pausar, pasar canción, decir qué suena o buscar y poner una canción, artista o álbum."
+
+    @Generable nonisolated enum Accion {
+        case reproducir, pausar, siguiente, anterior, queSuena, buscar
+    }
+
+    @Generable nonisolated struct Arguments {
+        let accion: Accion
+        @Guide(description: "Solo para buscar: canción, artista o álbum que hay que poner")
+        let consulta: String?
+    }
+
+    @concurrent func call(arguments: Arguments) async throws -> String {
+        if let alto = try await Turno.permitir("\(name): \(arguments)") { return alto }
+        let accion: Musica.Accion = switch arguments.accion {
+        case .reproducir: .reproducir
+        case .pausar: .pausar
+        case .siguiente: .siguiente
+        case .anterior: .anterior
+        case .queSuena: .queSuena
+        case .buscar: .buscar
+        }
+        let consulta = arguments.consulta
+        return await MainActor.run { Musica.controlar(accion, consulta: consulta) }
+    }
+}
+
+nonisolated struct CambiarVolumen: Tool {
+    let name = "cambiarVolumen"
+    let description = "Cambia el volumen de salida del Mac."
+
+    @Generable nonisolated struct Arguments {
+        @Guide(description: "Volumen de 0 a 100", .range(0...100))
+        let nivel: Int
+    }
+
+    @concurrent func call(arguments: Arguments) async throws -> String {
+        if let alto = try await Turno.permitir("\(name): \(arguments)") { return alto }
+        let nivel = arguments.nivel
+        await MainActor.run { _ = AppleScript.ejecutar("set volume output volume \(nivel)") }
+        return "Volumen al \(nivel) %."
+    }
+}
+
+// MARK: - Calendario y recordatorios
+
+nonisolated enum Fechas {
+    /// Acepta "2026-12-09 17:30", "2026-12-09T17:30", ISO 8601 completo o solo "2026-12-09".
+    static func leer(_ texto: String) -> Date? {
+        let t = texto.trimmingCharacters(in: .whitespaces)
+        for formato in ["yyyy-MM-dd HH:mm", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"] {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.timeZone = .current
+            f.dateFormat = formato
+            if let fecha = f.date(from: t) { return fecha }
+        }
+        return try? Date(t, strategy: .iso8601)
+    }
+
+    static func decir(_ fecha: Date, hora: Bool = true) -> String {
+        fecha.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(.init(identifier: "es_ES")))
+            + (hora ? " a las " + fecha.formatted(.dateTime.hour().minute().locale(.init(identifier: "es_ES"))) : "")
+    }
+}
+
+@MainActor
+enum Agenda {
+    private static let almacen = EKEventStore()
+
+    static func crearRecordatorio(_ titulo: String, cuando: Date?) async -> String {
+        guard (try? await almacen.requestFullAccessToReminders()) == true else {
+            return "No tengo permiso para Recordatorios. Actívalo en Ajustes del Sistema > Privacidad y seguridad > Recordatorios."
+        }
+        let r = EKReminder(eventStore: almacen)
+        r.title = titulo
+        r.calendar = almacen.defaultCalendarForNewReminders()
+        if let cuando {
+            r.dueDateComponents = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: cuando)
+            r.addAlarm(EKAlarm(absoluteDate: cuando))
+        }
+        do {
+            try almacen.save(r, commit: true)
+            return "Recordatorio creado: \(titulo)" + (cuando.map { ", para el \(Fechas.decir($0))" } ?? "") + "."
+        } catch {
+            return "No pude guardar el recordatorio: \(error.localizedDescription)"
+        }
+    }
+
+    static func crearEvento(_ titulo: String, inicio: Date, minutos: Int) async -> String {
+        guard (try? await almacen.requestFullAccessToEvents()) == true else {
+            return "No tengo permiso para Calendario. Actívalo en Ajustes del Sistema > Privacidad y seguridad > Calendarios."
+        }
+        let e = EKEvent(eventStore: almacen)
+        e.title = titulo
+        e.startDate = inicio
+        e.endDate = inicio.addingTimeInterval(TimeInterval(max(minutos, 5) * 60))
+        e.calendar = almacen.defaultCalendarForNewEvents
+        do {
+            try almacen.save(e, span: .thisEvent, commit: true)
+            return "Evento creado: \(titulo), el \(Fechas.decir(inicio))."
+        } catch {
+            return "No pude guardar el evento: \(error.localizedDescription)"
+        }
+    }
+
+    static func eventos(del dia: Date) async -> String {
+        guard (try? await almacen.requestFullAccessToEvents()) == true else {
+            return "No tengo permiso para Calendario."
+        }
+        let inicio = Calendar.current.startOfDay(for: dia)
+        let fin = Calendar.current.date(byAdding: .day, value: 1, to: inicio)!
+        let eventos = almacen.events(matching: almacen.predicateForEvents(withStart: inicio, end: fin, calendars: nil))
+            .sorted { $0.startDate < $1.startDate }
+        let dia = Fechas.decir(inicio, hora: false)
+        guard !eventos.isEmpty else { return "No hay nada en el calendario el \(dia)." }
+        let lista = eventos.map { e in
+            e.isAllDay ? "\(e.title ?? "Sin título") (todo el día)"
+                : "\(e.startDate.formatted(.dateTime.hour().minute().locale(.init(identifier: "es_ES")))) \(e.title ?? "Sin título")"
+        }
+        return "El \(dia): " + lista.joined(separator: "; ") + "."
+    }
+}
+
+nonisolated struct CrearRecordatorio: Tool {
+    let name = "crearRecordatorio"
+    let description = "Crea un recordatorio en la app Recordatorios, opcionalmente con fecha y hora de aviso."
+
+    @Generable nonisolated struct Arguments {
+        @Guide(description: "Qué hay que recordar, corto")
+        let titulo: String
+        @Guide(description: "Cuándo avisar, con formato yyyy-MM-dd HH:mm. Vacío si no se dijo cuándo")
+        let cuando: String?
+    }
+
+    @concurrent func call(arguments: Arguments) async throws -> String {
+        if let alto = try await Turno.permitir("\(name): \(arguments)") { return alto }
+        let cuando = arguments.cuando.flatMap(Fechas.leer)
+        return await Agenda.crearRecordatorio(arguments.titulo, cuando: cuando)
+    }
+}
+
+nonisolated struct CrearEvento: Tool {
+    let name = "crearEvento"
+    let description = "Crea un evento o cita en el Calendario."
+
+    @Generable nonisolated struct Arguments {
+        let titulo: String
+        @Guide(description: "Inicio, con formato yyyy-MM-dd HH:mm")
+        let inicio: String
+        @Guide(description: "Duración en minutos; 60 si no se dijo")
+        let minutos: Int
+    }
+
+    @concurrent func call(arguments: Arguments) async throws -> String {
+        if let alto = try await Turno.permitir("\(name): \(arguments)") { return alto }
+        guard let inicio = Fechas.leer(arguments.inicio) else {
+            return "No entiendo la fecha \(arguments.inicio)."
+        }
+        return await Agenda.crearEvento(arguments.titulo, inicio: inicio, minutos: arguments.minutos)
+    }
+}
+
+nonisolated struct ConsultarAgenda: Tool {
+    let name = "consultarAgenda"
+    let description = "Dice qué eventos hay en el Calendario un día concreto."
+
+    @Generable nonisolated struct Arguments {
+        @Guide(description: "Día, con formato yyyy-MM-dd")
+        let dia: String
+    }
+
+    @concurrent func call(arguments: Arguments) async throws -> String {
+        if let alto = try await Turno.permitir("\(name): \(arguments)") { return alto }
+        guard let dia = Fechas.leer(arguments.dia) else { return "No entiendo la fecha \(arguments.dia)." }
+        return await Agenda.eventos(del: dia)
+    }
+}
+
+// MARK: - Atajos
+
+nonisolated struct EjecutarAtajo: Tool {
+    let name = "ejecutarAtajo"
+    let description = "Ejecuta un atajo de la app Atajos (Shortcuts) por su nombre."
+
+    @Generable nonisolated struct Arguments {
+        @Guide(description: "Nombre del atajo")
+        let nombre: String
+    }
+
+    @concurrent func call(arguments: Arguments) async throws -> String {
+        if let alto = try await Turno.permitir("\(name): \(arguments)") { return alto }
+        let atajos = (try? Self.shortcuts(["list"]))?.split(separator: "\n").map(String.init) ?? []
+        let buscado = Apps.normalizar(arguments.nombre)
+        guard let atajo = atajos.first(where: { Apps.normalizar($0) == buscado })
+                ?? atajos.first(where: { Apps.normalizar($0).contains(buscado) }) else {
+            return "No tengo ningún atajo llamado \(arguments.nombre)."
+        }
+        let salida = (try? Self.shortcuts(["run", atajo]))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return salida.isEmpty ? "Atajo \(atajo) ejecutado." : "Atajo \(atajo) ejecutado. Resultado: \(salida)"
+    }
+
+    private static func shortcuts(_ argumentos: [String]) throws -> String {
+        let proceso = Process()
+        proceso.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+        proceso.arguments = argumentos
+        let tuberia = Pipe()
+        proceso.standardOutput = tuberia
+        try proceso.run()
+        let datos = tuberia.fileHandleForReading.readDataToEndOfFile()
+        proceso.waitUntilExit()
+        return String(decoding: datos, as: UTF8.self)
+    }
+}
+
+// MARK: - Temporizador
+
+nonisolated struct PonerTemporizador: Tool {
+    let name = "ponerTemporizador"
+    let description = "Pone un temporizador que avisa en voz alta cuando termina."
+
+    @Generable nonisolated struct Arguments {
+        @Guide(description: "Duración total en segundos")
+        let segundos: Int
+        @Guide(description: "Para qué es, si se dijo (por ejemplo: la pasta)")
+        let motivo: String?
+    }
+
+    @concurrent func call(arguments: Arguments) async throws -> String {
+        if let alto = try await Turno.permitir("\(name): \(arguments)") { return alto }
+        let segundos = max(arguments.segundos, 1)
+        let motivo = arguments.motivo
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(segundos))
+            Herramientas.avisar("Ha terminado el temporizador" + (motivo.map { ": \($0)" } ?? "") + ".")
+        }
+        let duracion = Duration.seconds(segundos).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide)
+            .locale(.init(identifier: "es_ES")))
+        return "Temporizador de \(duracion) en marcha."
+    }
+}
