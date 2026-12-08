@@ -104,3 +104,7 @@ Asistente.app/Contents/MacOS/Asistente --preguntar "¿Cuál es la capital de Aus
 - **El modelo dice que ha enviado un mensaje cuando solo lo ha preparado**, así que la pregunta de confirmación la redacta la app, no el modelo.
 - **macOS solo deja registrar un atajo global a una app a la vez**: si quedaba otra copia abierta, el registro fallaba en silencio. Ahora la app espera a que la copia anterior se cierre antes de registrar F13.
 - **`MLXLanguageModel.availability`** da el modelo por disponible en cuanto existe `config.json`, aunque los pesos estén a medias; el asistente comprueba los pesos por su cuenta.
+
+## Licencia
+
+[MIT](LICENSE).
