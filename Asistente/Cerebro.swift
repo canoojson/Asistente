@@ -103,6 +103,12 @@ final class Cerebro {
         Turno.empezar()
         if !modeloGrandeListo { await refrescarModeloGrande() }
 
+        // Preguntas fijas que el modelo pequeño falla (dice "lo compruebo" sin llamar a nada):
+        // se contestan directamente, sin modelo.
+        if Self.preguntaQueSuena(pregunta) {
+            return (await Musica.controlar(.queSuena, consulta: nil, en: nil, tipo: .cancion), .apple)
+        }
+
         let usarGrande = modeloGrandeListo && (!appleDisponible || Self.esCompleja(pregunta))
         if !usarGrande {
             do {
@@ -169,13 +175,19 @@ final class Cerebro {
         return """
         Eres el asistente de voz de este Mac. Hablas en castellano de España, de tú, con naturalidad.
         Si te piden una acción en el Mac (abrir apps, música, volumen, recordatorios, calendario, atajos, temporizadores, mensajes de WhatsApp o iMessage), llama SIEMPRE primero a la herramienta correspondiente, y no digas que lo has hecho sin haberla llamado.
-        Si te hacen una pregunta o te piden información, contesta tú directamente con lo que sabes, sin herramientas.
+        Si te hacen una pregunta de cultura general o te piden información, contesta tú directamente con lo que sabes, sin herramientas. Pero lo que dependa de este Mac (qué está sonando, qué hay en la agenda) consúltalo siempre con la herramienta.
         No termines preguntando si necesito algo más.
         Tu respuesta se leerá en voz alta: \(extenso
             ? "si la pregunta lo pide, explica con detalle pero en prosa hablada y sin rodeos"
             : "responde en una o dos frases"), sin markdown, listas, emojis ni enlaces.
         Ahora es \(ahora) (hoy es \(iso)). Calcula tú las fechas relativas como "mañana" o "el viernes".
         """
+    }
+
+    static func preguntaQueSuena(_ pregunta: String) -> Bool {
+        let t = Apps.normalizar(pregunta)
+        return ["que esta sonando", "que suena", "que cancion es", "que cancion esta", "que musica es", "quien canta"]
+            .contains { t.contains($0) }
     }
 
     /// Preguntas que merecen el modelo grande: largas o que piden razonar o redactar.

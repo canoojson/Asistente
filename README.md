@@ -8,7 +8,7 @@ Vive en la barra de menús. Mantienes pulsada la tecla 🎤 del teclado, hablas,
 
 - **Responder preguntas** con el modelo de Apple Intelligence o, si la pregunta es compleja, con Qwen3 8B ejecutado en el Mac con MLX.
 - **Abrir apps** por su nombre en castellano («abre la Calculadora», «abre Ajustes del Sistema»).
-- **Música**: reproducir, pausar, pasar canción, decir qué suena o buscar y poner algo de tu biblioteca (Música y Spotify).
+- **Música**: reproducir, pausar, pasar canción y decir qué suena (Música y Spotify). Busca y pone lo que pidas de tu biblioteca de Música; en Spotify abre la búsqueda, o lo pone directamente si configuras su API (ver más abajo).
 - **Volumen** del Mac.
 - **Recordatorios y calendario**: crear recordatorios con aviso, crear eventos y consultar la agenda de un día.
 - **Atajos**: ejecutar cualquier atajo de la app Atajos por su nombre.
@@ -50,6 +50,7 @@ Una pregunta va al modelo grande cuando es larga o pide razonar o redactar («ex
 | `Herramientas.swift` | Las acciones que puede hacer el modelo y el freno contra bucles |
 | `Mensajes.swift` | WhatsApp e iMessage con confirmación |
 | `Musica.swift` | Control de Música y Spotify por AppleScript |
+| `Spotify.swift` | Búsqueda en la API de Spotify (opcional) y credenciales en el Llavero |
 | `Voz.swift` | Texto a voz |
 | `Sistema.swift` | Instancia única, remapeo de la tecla 🎤 y abrir al iniciar sesión |
 
@@ -89,6 +90,15 @@ git config filter.equipo.clean "sed -E 's/\"DEVELOPMENT_TEAM\": \"[A-Z0-9]*\"/\"
 git config filter.equipo.smudge "sed -E \"s/\\\"DEVELOPMENT_TEAM\\\": \\\"\\\"/\\\"DEVELOPMENT_TEAM\\\": \\\"\$(git config equipo.id)\\\"/\""
 ```
 
+### Spotify (opcional)
+
+Spotify no deja buscar por AppleScript, solo reproducir una URI. Para que el asistente ponga directamente lo que pides en Spotify:
+
+1. Crea una app en [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) con la Web API marcada (la Redirect URI puede ser `http://127.0.0.1:8888/callback`; no se usa).
+2. En el menú del asistente, pulsa **Configurar Spotify…** y pega el Client ID y el Client Secret. Se guardan en el Llavero del Mac.
+
+Sin esto, al pedir algo en Spotify se abre su búsqueda y le das tú al play.
+
 ## Probar sin micrófono
 
 Puedes lanzar una pregunta al arrancar y ver todo el flujo en la consola:
@@ -101,6 +111,7 @@ Asistente.app/Contents/MacOS/Asistente --preguntar "¿Cuál es la capital de Aus
 
 - **Las instrucciones importan mucho con el modelo de Apple.** Con «usa la herramienta adecuada y confirma lo que has hecho» contestaba «hecho» sin llamar a nada. Con «llama SIEMPRE primero a la herramienta» y «si es una pregunta, contesta tú sin herramientas» acierta.
 - **El modelo pequeño puede entrar en bucle** llamando herramientas sin fin. `Turno` limita las llamadas por petición y corta la respuesta si insiste.
+- **Una herramienta con demasiadas opciones confunde al modelo pequeño.** Con buscar, pausar y «qué suena» juntas en una sola, perdía la canción pedida; separadas en `ponerMusica` y `controlarMusica` acierta. «¿Qué está sonando?» se contesta sin modelo.
 - **El modelo dice que ha enviado un mensaje cuando solo lo ha preparado**, así que la pregunta de confirmación la redacta la app, no el modelo.
 - **macOS solo deja registrar un atajo global a una app a la vez**: si quedaba otra copia abierta, el registro fallaba en silencio. Ahora la app espera a que la copia anterior se cierre antes de registrar F13.
 - **`MLXLanguageModel.availability`** da el modelo por disponible en cuanto existe `config.json`, aunque los pesos estén a medias; el asistente comprueba los pesos por su cuenta.

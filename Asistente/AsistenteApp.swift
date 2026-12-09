@@ -36,6 +36,9 @@ struct AsistenteApp: App {
             Divider()
             Text("Modelo grande: \(estado.estadoModeloGrande)")
             Toggle("Abrir al iniciar sesión", isOn: $estado.abrirAlIniciar)
+            Button(Spotify.configurado ? "Configurar Spotify… (listo)" : "Configurar Spotify…") {
+                Spotify.pedirCredenciales()
+            }
             Divider()
             Button("Salir") {
                 NSApplication.shared.terminate(nil)

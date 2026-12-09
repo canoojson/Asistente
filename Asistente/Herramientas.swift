@@ -16,7 +16,7 @@ import FoundationModels
 
 enum Herramientas {
     static var todas: [any Tool] {
-        [AbrirApp(), ControlarMusica(), CambiarVolumen(), CrearRecordatorio(),
+        [AbrirApp(), PonerMusica(), ControlarMusica(), CambiarVolumen(), CrearRecordatorio(),
          CrearEvento(), ConsultarAgenda(), EjecutarAtajo(), PonerTemporizador(), EnviarMensaje()]
     }
 
@@ -144,30 +144,66 @@ nonisolated enum Apps {
 
 nonisolated struct ControlarMusica: Tool {
     let name = "controlarMusica"
-    let description = "Controla la música (app Música o Spotify): reproducir, pausar, pasar canción, decir qué suena o buscar y poner una canción, artista o álbum."
+    let description = "Controla lo que ya suena (app Música o Spotify): reanudar, pausar, siguiente o anterior canción, o decir qué está sonando. Para poner algo concreto usa ponerMusica."
 
     @Generable nonisolated enum Accion {
-        case reproducir, pausar, siguiente, anterior, queSuena, buscar
+        case reanudar, pausar, siguiente, anterior, queSuena
     }
 
     @Generable nonisolated struct Arguments {
         let accion: Accion
-        @Guide(description: "Solo para buscar: canción, artista o álbum que hay que poner")
-        let consulta: String?
     }
 
     @concurrent func call(arguments: Arguments) async throws -> String {
         if let alto = try await Turno.permitir("\(name): \(arguments)") { return alto }
         let accion: Musica.Accion = switch arguments.accion {
-        case .reproducir: .reproducir
+        case .reanudar: .reproducir
         case .pausar: .pausar
         case .siguiente: .siguiente
         case .anterior: .anterior
         case .queSuena: .queSuena
-        case .buscar: .buscar
         }
-        let consulta = arguments.consulta
-        return await MainActor.run { Musica.controlar(accion, consulta: consulta) }
+        return await Musica.controlar(accion, consulta: nil, en: nil, tipo: .cancion)
+    }
+}
+
+nonisolated struct PonerMusica: Tool {
+    let name = "ponerMusica"
+    let description = "Busca y pone una canción, artista, álbum o lista concretos. Si el usuario no dice en qué app, no le preguntes: llama igualmente sin app."
+
+    @Generable nonisolated enum App {
+        case musica, spotify
+    }
+
+    @Generable nonisolated enum Tipo {
+        case cancion, artista, album, lista
+    }
+
+    @Generable nonisolated struct Arguments {
+        @Guide(description: "Qué poner: nombre de la canción, del artista o grupo, del álbum o de la lista")
+        let consulta: String
+        @Guide(description: "cancion si nombra una canción o pide 'una canción de X'; artista si solo nombra al grupo o cantante; album; lista")
+        let tipo: Tipo
+        @Guide(description: "Solo si el usuario nombra la app: spotify o musica")
+        let app: App?
+    }
+
+    @concurrent func call(arguments: Arguments) async throws -> String {
+        if let alto = try await Turno.permitir("\(name): \(arguments)") { return alto }
+        let pedido: Reproductor? = switch arguments.app {
+        case .spotify: .spotify
+        case .musica: .musica
+        case nil: nil
+        }
+        let tipo: Spotify.Tipo = switch arguments.tipo {
+        case .cancion: .cancion
+        case .artista: .artista
+        case .album: .album
+        case .lista: .lista
+        }
+        let consulta = Musica.limpiarConsulta(arguments.consulta)
+        guard !consulta.isEmpty else { return "No he entendido qué quieres poner." }
+        return await Musica.controlar(.buscar, consulta: consulta, en: pedido, tipo: tipo)
     }
 }
 

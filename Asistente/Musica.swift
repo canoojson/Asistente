@@ -80,10 +80,16 @@ enum Musica {
     enum Accion: String { case reproducir, pausar, siguiente, anterior, queSuena, buscar }
 
     /// Lo que usa la herramienta del modelo. Devuelve una frase para el modelo.
-    static func controlar(_ accion: Accion, consulta: String?) -> String {
+    /// `pedido`: el reproductor que ha nombrado el usuario ("en Spotify"), si lo ha nombrado.
+    static func controlar(_ accion: Accion, consulta: String?, en pedido: Reproductor?,
+                          tipo: Spotify.Tipo) async -> String {
         tocadaEnEsteTurno = true
-        // Preferimos el reproductor que estaba sonando; si no, el que esté abierto; si no, Música.
-        let r = pausadoPorMi
+        // El que pidió; si no, el que estaba sonando; si no, el que esté abierto; si no, Música.
+        // Para buscar algo concreto, Spotify si está configurado (busca en todo su catálogo).
+        let preferido: Reproductor? = (accion == .buscar && Spotify.configurado) ? .spotify : nil
+        let r = pedido
+            ?? preferido
+            ?? pausadoPorMi
             ?? Reproductor.allCases.first(where: \.sonando)
             ?? Reproductor.allCases.first(where: \.abierto)
             ?? .musica
@@ -109,17 +115,29 @@ enum Musica {
             return "Suena: \(info)."
         case .buscar:
             guard let consulta, !consulta.isEmpty else { return "Falta qué buscar." }
-            return buscarYReproducir(consulta, en: r)
+            if r == .spotify {
+                return await Spotify.buscarYReproducir(consulta, tipo: tipo)
+            }
+            return buscarEnMusica(consulta)
         }
     }
 
-    private static func buscarYReproducir(_ consulta: String, en r: Reproductor) -> String {
-        if r == .spotify {
-            // Spotify no deja buscar por AppleScript: abrimos su búsqueda.
-            let q = consulta.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? consulta
-            if let url = URL(string: "spotify:search:\(q)") { NSWorkspace.shared.open(url) }
-            return "He abierto la búsqueda de \(consulta) en Spotify."
+    /// "una canción de ACDC en Spotify" → "ACDC".
+    nonisolated static func limpiarConsulta(_ consulta: String) -> String {
+        var t = consulta.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefijos = ["una cancion de ", "una canción de ", "canción de ", "cancion de ", "algo de ",
+                        "música de ", "musica de ", "el disco ", "el álbum ", "el album ", "la lista ", "la playlist "]
+        for p in prefijos where t.lowercased().hasPrefix(p) {
+            t = String(t.dropFirst(p.count))
+            break
         }
+        for s in [" en spotify", " en música", " en musica"] where t.lowercased().hasSuffix(s) {
+            t = String(t.dropLast(s.count))
+        }
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func buscarEnMusica(_ consulta: String) -> String {
         let q = AppleScript.texto(consulta)
         let resultado = AppleScript.ejecutar("""
             tell application "Music"
@@ -132,6 +150,7 @@ enum Musica {
             """)
         guard let resultado, !resultado.isEmpty else {
             return "No encuentro \(consulta) en la biblioteca de Música."
+            + (Reproductor.spotify.abierto || Spotify.configurado ? " Prueba a pedírmelo en Spotify." : "")
         }
         return "Reproduciendo \(resultado)."
     }
