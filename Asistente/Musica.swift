@@ -85,8 +85,10 @@ enum Musica {
                           tipo: Spotify.Tipo) async -> String {
         tocadaEnEsteTurno = true
         // El que pidió; si no, el que estaba sonando; si no, el que esté abierto; si no, Música.
-        // Para buscar algo concreto, Spotify si está configurado (busca en todo su catálogo).
-        let preferido: Reproductor? = (accion == .buscar && Spotify.configurado) ? .spotify : nil
+        // Para buscar algo concreto, Spotify si lo tiene y no está usando Música (busca en todo su catálogo).
+        let preferido: Reproductor? = accion == .buscar
+            && (Spotify.configurado || (SpotifyVentana.instalado && (Reproductor.spotify.abierto || !Reproductor.musica.abierto)))
+            ? .spotify : nil
         let r = pedido
             ?? preferido
             ?? pausadoPorMi

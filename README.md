@@ -8,12 +8,20 @@ Vive en la barra de menús. Mantienes pulsada la tecla 🎤 del teclado, hablas,
 
 - **Responder preguntas** con el modelo de Apple Intelligence o, si la pregunta es compleja, con Qwen3 8B ejecutado en el Mac con MLX.
 - **Abrir apps** por su nombre en castellano («abre la Calculadora», «abre Ajustes del Sistema»).
-- **Música**: reproducir, pausar, pasar canción y decir qué suena (Música y Spotify). Busca y pone lo que pidas de tu biblioteca de Música; en Spotify abre la búsqueda, o lo pone directamente si configuras su API (ver más abajo).
+- **Música**: reproducir, pausar, pasar canción y decir qué suena (Música y Spotify). Busca y pone lo que pidas de tu biblioteca de Música; en Spotify busca en todo su catálogo, sin claves.
 - **Volumen** del Mac.
 - **Recordatorios y calendario**: crear recordatorios con aviso, crear eventos y consultar la agenda de un día.
 - **Atajos**: ejecutar cualquier atajo de la app Atajos por su nombre.
 - **Temporizadores** que avisan en voz alta.
+- **El tiempo**, ahora y a quince días, con [Open-Meteo](https://open-meteo.com) (sin clave). Usa tu ubicación; sin ella, la ciudad del menú.
+  Lo contesta la app directamente, sin modelo.
+- **Sitios cerca** («una farmacia por aquí») con los mapas de Apple.
+- **Buscar en internet** (noticias, resultados…) con la API de Brave Search, y **abrir webs o búsquedas en Brave** («búscame en Brave recetas de lentejas»).
 - **Mensajes de WhatsApp e iMessage** a tus contactos, siempre con confirmación por voz antes de enviar («¿Envío a Laura por WhatsApp: "llego en diez minutos"?» → «sí»).
+
+Habla con una **voz neuronal en castellano** generada en el propio Mac (Pocket TTS de Kyutai; hay ocho voces para elegir en el menú); mientras se descarga la primera vez, o si falla, usa la voz de Apple.
+
+Al activarse, **el notch se despliega**: ves tu frase escrita según la dices, unas ondas que siguen la voz y la respuesta en texto mientras la lee. Se recoge sola unos segundos después (no mientras tengas el ratón encima); un clic la calla y la cierra. En pantallas sin notch baja del borde superior.
 
 Mientras le hablas pausa la música y la reanuda cuando termina de contestar.
 
@@ -51,7 +59,14 @@ Una pregunta va al modelo grande cuando es larga o pide razonar o redactar («ex
 | `Mensajes.swift` | WhatsApp e iMessage con confirmación |
 | `Musica.swift` | Control de Música y Spotify por AppleScript |
 | `Spotify.swift` | Búsqueda en la API de Spotify (opcional) y credenciales en el Llavero |
+| `SpotifyVentana.swift` | Buscar en la app de Spotify sin claves |
 | `Voz.swift` | Texto a voz |
+| `Tiempo.swift` | Previsión del tiempo |
+| `Ubicacion.swift` | Dónde está el Mac y sitios cercanos |
+| `Registro.swift` | Registro en `~/Library/Logs/Asistente` (menú → **Ver registro**) |
+| `Isla.swift` | Ventana que sale del notch: cuándo se abre, dónde y los clics |
+| `VistaIsla.swift` | Dibujo y animación de la isla |
+| `Medidor.swift` | Volumen del micro y de la voz para mover las ondas |
 | `Sistema.swift` | Instancia única, remapeo de la tecla 🎤 y abrir al iniciar sesión |
 
 ## Requisitos
@@ -72,7 +87,7 @@ Una pregunta va al modelo grande cuando es larga o pide razonar o redactar («ex
 4. Al compilar, Xcode pedirá permiso para las macros de `mlx-swift-lm`: pulsa **Trust & Enable**.
 5. Ejecuta con ⌘R. El icono aparece en la barra de menús.
 
-La primera vez macOS pedirá los permisos que hagan falta según lo que uses: micrófono, reconocimiento de voz, Calendario, Recordatorios, Contactos, control de Música/Spotify/Mensajes y Accesibilidad (solo para pulsar «Enviar» en WhatsApp).
+La primera vez macOS pedirá los permisos que hagan falta según lo que uses: micrófono, reconocimiento de voz, ubicación, Calendario, Recordatorios, Contactos, control de Música/Spotify/Mensajes y Accesibilidad (para pulsar «Enviar» en WhatsApp y leer los resultados de Spotify).
 
 Para que la voz suene natural, descarga una voz española «mejorada» o «premium» en **Ajustes del Sistema → Accesibilidad → Contenido leído → Voz del sistema → Gestionar voces**.
 
@@ -92,12 +107,18 @@ git config filter.equipo.smudge "sed -E \"s/\\\"DEVELOPMENT_TEAM\\\": \\\"\\\"/\
 
 ### Spotify (opcional)
 
-Spotify no deja buscar por AppleScript, solo reproducir una URI. Para que el asistente ponga directamente lo que pides en Spotify:
+No hace falta configurar nada: el asistente abre la búsqueda en la app de Spotify, lee los resultados con el permiso de **Accesibilidad** y reproduce el que toca. Si Spotify cambia su ventana y deja de encontrarlos, quien tenga Premium puede usar la API con sus propias claves:
 
 1. Crea una app en [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) con la Web API marcada (la Redirect URI puede ser `http://127.0.0.1:8888/callback`; no se usa).
-2. En el menú del asistente, pulsa **Configurar Spotify…** y pega el Client ID y el Client Secret. Se guardan en el Llavero del Mac.
+2. En el menú del asistente, pulsa **Claves de Spotify…** y pega el Client ID y el Client Secret. Se guardan en el Llavero del Mac.
 
-Sin esto, al pedir algo en Spotify se abre su búsqueda y le das tú al play.
+### Búsqueda web (opcional)
+
+Para buscar en internet hace falta una clave de la [API de Brave Search](https://api-dashboard.search.brave.com) (tiene plan gratuito). Pégala en el menú, en **Configurar búsqueda web…**; se guarda en el Llavero. Sin clave solo consulta la Wikipedia, que no sirve para noticias ni datos de hoy.
+
+### Voz neuronal
+
+La primera vez que arranca descarga el modelo `spanish_24l` de [kyutai/pocket-tts-without-voice-cloning](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning) (~650 MB, a `~/Library/Application Support/Asistente/voz-es`) y lo adapta a mlx-audio-swift. Compílala en **Release** para el uso diario: en Debug MLX genera la voz unas 2-3 veces más despacio y tarda más en empezar a hablar.
 
 ## Probar sin micrófono
 
@@ -106,6 +127,10 @@ Puedes lanzar una pregunta al arrancar y ver todo el flujo en la consola:
 ```sh
 Asistente.app/Contents/MacOS/Asistente --preguntar "¿Cuál es la capital de Australia?"
 ```
+
+Para comparar voces, `--probar-voces <carpeta con .safetensors> <carpeta de salida>` graba la misma frase con cada una.
+
+Para ver solo la animación del notch, sin sonido ni modelos y sin cerrar la copia que tengas abierta, usa `--demo-isla`.
 
 ## Lecciones aprendidas
 
@@ -116,6 +141,11 @@ Asistente.app/Contents/MacOS/Asistente --preguntar "¿Cuál es la capital de Aus
 - **macOS solo deja registrar un atajo global a una app a la vez**: si quedaba otra copia abierta, el registro fallaba en silencio. Ahora la app espera a que la copia anterior se cierre antes de registrar F13.
 - **`MLXLanguageModel.availability`** da el modelo por disponible en cuanto existe `config.json`, aunque los pesos estén a medias; el asistente comprueba los pesos por su cuenta.
 
+- **mlx-audio-swift aún no soporta los modelos multilingües de Pocket TTS.** Sobran el codificador de Mimi y `bos_before_voice` (solo sirven para clonar voces) y las voces vienen como caché de atención en vez de embedding: `VozNeural` adapta los pesos al descargarlos y carga la caché a mano.
+- **Qwen3-TTS habla castellano con acento chino**, con cualquier voz, incluso describiéndola como española.
+
 ## Licencia
 
 [MIT](LICENSE).
+
+La voz usa el modelo Pocket TTS de [Kyutai](https://kyutai.org) (`spanish_24l`), con licencia [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); sus pesos se descargan de Hugging Face y se adaptan en local para mlx-audio-swift.

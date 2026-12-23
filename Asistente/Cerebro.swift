@@ -19,6 +19,7 @@ import MLXLMCommon
 import Tokenizers
 
 enum Motor: String {
+    case directo = "el propio asistente, sin modelo"
     case apple = "Apple Intelligence"
     case mlx = "Qwen3 8B (MLX)"
 }
@@ -34,6 +35,8 @@ final class Cerebro {
     private var sesionApple: LanguageModelSession?
     private var sesionGrande: LanguageModelSession?
     private var ultimaVez = Date.distantPast
+    /// Si la última respuesta fue una pregunta, la contestación va al mismo modelo (que tiene el contexto).
+    private var preguntaPendienteDe: Motor?
     private var liberarMemoria: Task<Void, Never>?
 
     /// Tras este rato sin hablar se empieza una conversación nueva.
@@ -98,10 +101,19 @@ final class Cerebro {
         if Date().timeIntervalSince(ultimaVez) > olvidoTras {
             sesionApple = nil
             sesionGrande = nil
+            preguntaPendienteDe = nil
+            Viajes.loDicho = []
         }
         ultimaVez = Date()
+        await Ubicacion.esperar()
+        Viajes.loDicho.append(pregunta)
         Turno.empezar()
         if !modeloGrandeListo { await refrescarModeloGrande() }
+
+        if let tiempo = await Tiempo.contestar(pregunta) {
+            preguntaPendienteDe = nil
+            return (tiempo, .directo)
+        }
 
         // Preguntas fijas que el modelo pequeño falla (dice "lo compruebo" sin llamar a nada):
         // se contestan directamente, sin modelo.
@@ -109,7 +121,17 @@ final class Cerebro {
             return (await Musica.controlar(.queSuena, consulta: nil, en: nil, tipo: .cancion), .apple)
         }
 
-        let usarGrande = modeloGrandeListo && (!appleDisponible || Self.esCompleja(pregunta))
+        let continuaGrande = preguntaPendienteDe == .mlx
+        let usarGrande = modeloGrandeListo
+            && (!appleDisponible || Self.esCompleja(pregunta) || Buscador.esCompra(pregunta) || continuaGrande)
+        let (bruto, motor) = try await responderCon(grande: usarGrande, pregunta)
+        let texto = Turno.respuestaExacta ?? Self.sinColetilla(bruto)
+        Tiempo.apuntarSiPregunta(texto)
+        preguntaPendienteDe = texto.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") ? motor : nil
+        return (texto, motor)
+    }
+
+    private func responderCon(grande usarGrande: Bool, _ pregunta: String) async throws -> (texto: String, motor: Motor) {
         if !usarGrande {
             do {
                 return (try await preguntarApple(pregunta), .apple)
@@ -134,7 +156,14 @@ final class Cerebro {
     private func preguntarApple(_ pregunta: String) async throws -> String {
         let sesion = sesionApple ?? nuevaSesion(modelo: SystemLanguageModel.default, extenso: false)
         sesionApple = sesion
-        return try await sesion.respond(to: pregunta, options: GenerationOptions(maximumResponseTokens: 200)).content
+        let r = try await sesion.respond(to: pregunta, options: GenerationOptions(maximumResponseTokens: 200))
+        Self.apuntarConsultas(r.transcriptEntries)
+        let haConsultado = r.transcriptEntries.contains { if case .toolOutput = $0 { true } else { false } }
+        guard !haConsultado, Self.soloPromete(r.content) || Self.soloPregunta(r.content) else { return r.content }
+        print("No ha hecho nada (\(r.content)); le insisto")
+        let segunda = try await sesion.respond(to: Self.insistencia, options: GenerationOptions(maximumResponseTokens: 200))
+        Self.apuntarConsultas(segunda.transcriptEntries)
+        return segunda.content
     }
 
     private func preguntarGrande(_ pregunta: String) async throws -> String {
@@ -143,10 +172,22 @@ final class Cerebro {
         let sesion = sesionGrande ?? nuevaSesion(modelo: modeloGrande, extenso: true)
         sesionGrande = sesion
         do {
-            return try await sesion.respond(to: pregunta, options: GenerationOptions(maximumResponseTokens: 700)).content
+            let r = try await sesion.respond(to: pregunta, options: GenerationOptions(maximumResponseTokens: 700))
+            Self.apuntarConsultas(r.transcriptEntries)
+            return r.content
         } catch {
             sesionGrande = nil
             throw error
+        }
+    }
+
+    /// Deja en el registro lo que ha devuelto cada herramienta: así se ve si falla el dato o el modelo.
+    private static func apuntarConsultas(_ entradas: some Sequence<Transcript.Entry>) {
+        for case .toolOutput(let salida) in entradas {
+            let texto = salida.segments.map { segmento in
+                if case .text(let t) = segmento { t.content } else { String(describing: segmento) }
+            }.joined(separator: " ")
+            print("📥 \(salida.toolName) devolvió: \(texto)")
         }
     }
 
@@ -172,17 +213,52 @@ final class Cerebro {
         let ahora = Date().formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute()
             .locale(Locale(identifier: "es_ES")))
         let iso = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
+        let ciudad = (Ubicacion.actual?.ciudad ?? Tiempo.ciudadHabitual).map {
+            "El usuario está ahora en \($0): no le preguntes dónde está ni desde dónde sale. Si pide algo que depende del lugar, usa esa ciudad, y ponla en la búsqueda si buscas en internet. Si no viene al caso, no la menciones."
+        } ?? "No sabes dónde está el usuario: si hace falta la ciudad, pregúntasela."
         return """
-        Eres el asistente de voz de este Mac. Hablas en castellano de España, de tú, con naturalidad.
-        Si te piden una acción en el Mac (abrir apps, música, volumen, recordatorios, calendario, atajos, temporizadores, mensajes de WhatsApp o iMessage), llama SIEMPRE primero a la herramienta correspondiente, y no digas que lo has hecho sin haberla llamado.
-        Si te hacen una pregunta de cultura general o te piden información, contesta tú directamente con lo que sabes, sin herramientas. Pero lo que dependa de este Mac (qué está sonando, qué hay en la agenda) consúltalo siempre con la herramienta.
+        Eres el asistente de voz de este Mac. Hablas en castellano de España, de tú, con naturalidad. Tu tono es animado, atento y elegante, como un buen mayordomo con chispa, sin alargarte ni inventar nada.
+        Si te piden una acción en el Mac (abrir apps o webs, música, volumen, recordatorios, calendario, atajos, temporizadores, mensajes de WhatsApp o iMessage), llama SIEMPRE primero a la herramienta correspondiente, y no digas que lo has hecho sin haberla llamado.
+        Si te piden abrir una web, buscar algo "en Brave" o "en el navegador", o abrir Brave, usa abrirWeb. Para billetes de tren, avión o autobús, u hoteles, llama SIEMPRE a buscarViaje con lo que te hayan dicho ("de Madrid a Londres": origen Madrid, destino Londres). Si piden varias cosas (vuelo y hotel), cada búsqueda con sus propios datos. Para entradas u otras compras, abrirWeb con una búsqueda completa. Tú no puedes ver precios en tiempo real: no te los inventes.
+        Llama primero a la herramienta aunque creas que falta algo: si falta un dato, la herramienta te lo dirá y entonces lo preguntas en una sola frase corta. Cuando te contesten, junta esa respuesta con lo que te pidieron antes y vuelve a llamar a la herramienta.
+        Si te preguntan algo que cambia con el tiempo o que no sabes seguro (noticias, resultados, precios, horarios, quién es ahora tal cargo, cualquier cosa de este año) o te piden buscar en internet, llama a buscarEnInternet y contesta con lo que encuentres. Para cultura general que no cambia, contesta tú directamente sin herramientas. Lo que dependa de este Mac (qué está sonando, qué hay en la agenda) consúltalo siempre con la herramienta.
+        En un recordatorio con día y sin hora, no preguntes la hora: ponlo a las 09:00 y dilo.
+        Si pide un sitio cercano (restaurante, farmacia, gasolinera, «aquí cerca»), llama a buscarSitiosCerca.
+        Para el tiempo que hace o hará (temperatura, lluvia, si hace falta paraguas o abrigo), llama SIEMPRE a consultarTiempo, y contesta con sus datos exactos. \(ciudad)
         No termines preguntando si necesito algo más.
         Tu respuesta se leerá en voz alta: \(extenso
             ? "si la pregunta lo pide, explica con detalle pero en prosa hablada y sin rodeos"
             : "responde en una o dos frases"), sin markdown, listas, emojis ni enlaces.
-        Ahora es \(ahora) (hoy es \(iso)). Calcula tú las fechas relativas como "mañana" o "el viernes".
+        Ahora es \(ahora) (hoy es \(iso)). Para "mañana" o "el viernes" copia la fecha de esta lista, no la calcules: \(Fechas.calendario()).
         """
     }
+
+    /// El modelo pequeño a veces dice "voy a consultarlo, ¿quieres que…?" sin llamar a nada.
+    static func soloPromete(_ respuesta: String) -> Bool {
+        let t = Apps.normalizar(respuesta)
+        return ["voy a ", "vamos a ", "ahora mismo lo ", "lo consulto", "dejame ", "un momento", "quieres que "]
+            .contains { t.hasPrefix($0) } || t.contains("¿quieres que lo ")
+    }
+
+    /// Contesta solo con una pregunta, sin haber consultado nada ("¿en qué ciudad?").
+    static func soloPregunta(_ respuesta: String) -> Bool {
+        let r = respuesta.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard r.hasSuffix("?"), let inicio = r.firstIndex(of: "¿"), !Apps.normalizar(r).contains("ayudar") else { return false }
+        return ["", "claro", "claro que si", "vale", "por supuesto", "de acuerdo", "perfecto"]
+            .contains(Apps.normalizar(String(r[..<inicio])))
+    }
+
+    /// Quita el "¿Necesitas algo más?" del final, que alarga y parece que espere respuesta.
+    static func sinColetilla(_ respuesta: String) -> String {
+        let r = respuesta.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard r.hasSuffix("?"), let inicio = r.lastIndex(of: "¿"), inicio > r.startIndex else { return r }
+        let final = Apps.normalizar(String(r[inicio...]))
+        let coletillas = ["algo mas", "mas informacion", "mas detalles", "ayudar", "te apetece", "alguna otra", "otra cosa"]
+        guard coletillas.contains(where: { final.contains($0) }) else { return r }
+        return r[..<inicio].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static let insistencia = "Sí. Llama ya a la herramienta con lo que te he dicho y con lo que ya sabes de mí, y contéstame con el resultado. Pregúntame solo si falta algo imprescindible."
 
     static func preguntaQueSuena(_ pregunta: String) -> Bool {
         let t = Apps.normalizar(pregunta)
@@ -193,6 +269,8 @@ final class Cerebro {
     /// Preguntas que merecen el modelo grande: largas o que piden razonar o redactar.
     static func esCompleja(_ pregunta: String) -> Bool {
         let t = Apps.normalizar(pregunta)
+        // Abrir algo en el navegador es una acción, no una pregunta que razonar.
+        if ["brave", "navegador", "abre", "abreme"].contains(where: { t.contains($0) }) { return false }
         let pistas = ["piensa", "a fondo", "explica", "por que", "redacta", "escribe un", "escribeme",
                       "resume", "resumen", "traduce", "compara", "diferencia", "calcula", "codigo",
                       "programa", "receta", "ventajas", "en detalle", "detalladamente", "modo experto"]

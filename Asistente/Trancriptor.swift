@@ -10,6 +10,7 @@ import Speech
 enum ErrorTranscriptor: Error {
     case formatoNoDisponible
     case conversorNoDisponible
+    case sinPermiso
 }
 
 final class Transcriptor {
@@ -17,8 +18,15 @@ final class Transcriptor {
     private var analizador: SpeechAnalyzer?
     private var continuacion: AsyncStream<AnalyzerInput>.Continuation?
     private var tareaResultados: Task<String, any Error>?
+    /// Lo que se lleva entendido, según hablas (puede corregirse sobre la marcha).
+    var alOir: (String) -> Void = { _ in }
+    var medidor = Medidor()
     
+    private var oido = ""
+
     func preparar() async throws{
+        // El permiso, al arrancar: si salta con 🎤 pulsada, se pierde el momento de soltarla.
+        if !(await AVCaptureDevice.requestAccess(for: .audio)) { print("Sin permiso para el micrófono") }
         let modulo = crearModulo()
         if let peticion = try await AssetInventory.assetInstallationRequest(supporting:[modulo]){
             print("Descargando el modelo de voz en español...")
@@ -32,6 +40,10 @@ final class Transcriptor {
     }
     
     func empezar() async throws {
+        descartar() // por si quedó una grabación a medias
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { throw ErrorTranscriptor.sinPermiso }
+        medidor.reiniciar()
+        oido = ""
         let modulo = crearModulo()
         let analizador = SpeechAnalyzer(modules: [modulo])
         
@@ -44,40 +56,63 @@ final class Transcriptor {
         tareaResultados = Task {
             var texto = ""
             for try await resultado in modulo.results {
-                texto += String(resultado.text.characters)
+                let trozo = String(resultado.text.characters)
+                // Los provisionales solo se enseñan; al texto final van los definitivos.
+                if resultado.isFinal { texto += trozo }
+                guard !Task.isCancelled else { break }
+                oido = resultado.isFinal ? texto : texto + trozo
+                alOir(oido)
             }
             return texto
         }
+        // Antes de arrancar, para que terminar() y descartar() lo encuentren si algo falla.
+        self.analizador = analizador
+        self.continuacion = continuacion
         try await analizador.start(inputSequence: flujo)
         motorAudio.inputNode.removeTap(onBus: 0)
         Microfono.usarIntegrado(en: motorAudio)
-        try Self.conectarMicrofono(motorAudio, a:continuacion, formato: formato)
+        try Self.conectarMicrofono(motorAudio, a:continuacion, formato: formato, medidor: medidor)
         try motorAudio.start()
-        
-        self.analizador = analizador
-        self.continuacion = continuacion
     }
     
-    func terminar() async throws -> String{
-        motorAudio.stop()
-        
-        motorAudio.inputNode.removeTap(onBus: 0)
-        
-        continuacion?.finish()
-        try await analizador?.finalizeAndFinishThroughEndOfInput()
-        let texto = try await tareaResultados?.value ?? ""
-        
-        analizador = nil
-        continuacion = nil
+    /// Para de grabar y devuelve lo dicho. Si el analizador no acaba a tiempo, lo que se llevara oído.
+    func terminar() async -> String {
+        pararMicro()
+        guard let analizador, let resultados = tareaResultados else { return "" }
+        self.analizador = nil
         tareaResultados = nil
-        
-        return texto
+        let final = Task { () async throws -> String in
+            try await analizador.finalizeAndFinishThroughEndOfInput()
+            return try await resultados.value
+        }
+        if let texto = await conLimite(.seconds(5), final) { return texto }
+        print("La transcripción no ha terminado; uso lo que llevaba: \(oido)")
+        resultados.cancel()
+        Task { await analizador.cancelAndFinishNow() }
+        return oido
     }
-    
+
+    /// Tira lo grabado sin transcribirlo.
+    func descartar() {
+        pararMicro()
+        tareaResultados?.cancel()
+        tareaResultados = nil
+        if let analizador { Task { await analizador.cancelAndFinishNow() } }
+        analizador = nil
+    }
+
+    private func pararMicro() {
+        motorAudio.stop()
+        medidor.valor = 0
+        motorAudio.inputNode.removeTap(onBus: 0)
+        continuacion?.finish()
+        continuacion = nil
+    }
+
     private func crearModulo() -> SpeechTranscriber {
             SpeechTranscriber(locale: Locale(identifier: "es-ES"),
             transcriptionOptions: [],
-            reportingOptions: [],
+            reportingOptions: [.volatileResults],
             attributeOptions: []
         )
     }
@@ -85,7 +120,8 @@ final class Transcriptor {
     nonisolated private static func conectarMicrofono(
         _ motor: AVAudioEngine,
         a continuacion: AsyncStream<AnalyzerInput>.Continuation,
-        formato destino: AVAudioFormat
+        formato destino: AVAudioFormat,
+        medidor: Medidor
     ) throws {
         let entrada = motor.inputNode
         let origen = entrada.outputFormat(forBus: 0)
@@ -96,7 +132,9 @@ final class Transcriptor {
         // installAudioTap (macOS 27) sustituye a installTap: el bloque es @Sendable
         // y recibe buffers de solo lectura, seguros entre hilos.
         try entrada.installAudioTap(onBus: 0, bufferSize: 4096, format: origen) { lectura, _ in
-            if let salida = conversor.convertir(AVAudioPCMBuffer(copying: lectura)) {
+            let buffer = AVAudioPCMBuffer(copying: lectura)
+            medidor.medir(buffer)
+            if let salida = conversor.convertir(buffer) {
                 continuacion.yield(AnalyzerInput(buffer: salida))
             }
         }

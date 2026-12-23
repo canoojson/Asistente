@@ -3,7 +3,8 @@
 //  Asistente
 //
 //  Spotify no deja buscar por AppleScript, solo reproducir una URI (spotify:track:…).
-//  Para pasar de "pon algo de AC/DC" a una URI usamos la API web de Spotify con
+//  Para pasar de "pon algo de AC/DC" a una URI, lo normal es SpotifyVentana (sin claves).
+//  Si el usuario pone las suyas en el menú, se usa la API web de Spotify con
 //  credenciales de cliente (Client ID + Client Secret de una app de developer.spotify.com).
 //  Las credenciales se guardan en el Llavero del Mac; nunca en el código ni en el repo.
 //
@@ -40,16 +41,61 @@ enum Spotify {
             }
             return "Reproduciendo \(descripcion) en Spotify."
         } catch Fallo.sinCredenciales {
-            // Sin API no podemos saber qué reproducir: abrimos la búsqueda y lo decimos claro.
-            let q = consulta.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? consulta
-            if let url = URL(string: "spotify:search:\(q)") { NSWorkspace.shared.open(url) }
-            return "En Spotify solo puedo abrirte la búsqueda de \(consulta); dale tú al play."
+            return await reproducirPorVentana(consulta, tipo: tipo)
         } catch Fallo.credencialesMalas {
             return "Spotify ha rechazado las credenciales. Revísalas en el menú del asistente, en Configurar Spotify."
         } catch {
             print("Spotify falló: \(error)")
             return "No he podido conectar con Spotify."
         }
+    }
+
+    /// Sin claves de la API (lo normal): busca la propia app de Spotify.
+    private static func reproducirPorVentana(_ consulta: String, tipo: Tipo) async -> String {
+        guard SpotifyVentana.instalado else { return "No tienes instalada la app de Spotify." }
+        let antes = NSWorkspace.shared.frontmostApplication
+        do {
+            let r = try await SpotifyVentana.buscar(consulta, tipo: tipo)
+            print("🎵 \(consulta) → \(r.titulo) (\(r.uri))")
+            let anterior = pistaActual()
+            guard AppleScript.ejecutar("tell application \"Spotify\" to play track \(AppleScript.texto(r.uri))") != nil else {
+                return "He encontrado \(r.titulo), pero no tengo permiso para controlar Spotify. Está en Ajustes del Sistema, Privacidad y seguridad, Automatización."
+            }
+            // De vuelta a lo que estuvieras haciendo.
+            // (Con openApplication: activate() no hace caso si la app que lo pide no está delante.)
+            if let antes, antes.bundleIdentifier != Reproductor.spotify.bundleID, let app = antes.bundleURL {
+                let conf = NSWorkspace.OpenConfiguration()
+                conf.addsToRecentItems = false
+                _ = try? await NSWorkspace.shared.openApplication(at: app, configuration: conf)
+            }
+            // Que suene de verdad antes de decirlo.
+            for i in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(150))
+                // Si ya sonaba algo, hay que esperar a que cambie (o a que sea la misma: 1,5 s).
+                guard Reproductor.spotify.sonando, pistaActual() != anterior || i >= 9 else { continue }
+                return switch tipo {
+                case .cancion: "Suena \(sonandoAhora() ?? r.titulo)."
+                case .artista: "Suena \(r.titulo)."
+                case .album: "Suena el disco \(r.titulo)."
+                case .lista: "Suena la lista \(r.titulo)."
+                }
+            }
+            return "He encontrado \(r.titulo), pero Spotify no ha empezado a reproducirlo."
+        } catch SpotifyVentana.Fallo.sinPermiso {
+            return "Te he abierto la búsqueda. Para darle yo al play necesito el permiso de Accesibilidad, en Ajustes del Sistema, Privacidad y seguridad."
+        } catch {
+            print("Sin resultados en la ventana de Spotify: \(error)")
+            return "No he podido leer los resultados de Spotify. Te he dejado la búsqueda abierta."
+        }
+    }
+
+    private static func pistaActual() -> String? {
+        guard Reproductor.spotify.abierto else { return nil }
+        return AppleScript.ejecutar("tell application \"Spotify\" to return id of current track")
+    }
+
+    private static func sonandoAhora() -> String? {
+        AppleScript.ejecutar("tell application \"Spotify\" to return (name of current track) & \", de \" & (artist of current track)")
     }
 
     private static func buscar(_ consulta: String, tipo: Tipo) async throws -> (uri: String, descripcion: String)? {

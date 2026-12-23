@@ -36,9 +36,17 @@ struct AsistenteApp: App {
             Divider()
             Text("Modelo grande: \(estado.estadoModeloGrande)")
             Toggle("Abrir al iniciar sesión", isOn: $estado.abrirAlIniciar)
-            Button(Spotify.configurado ? "Configurar Spotify… (listo)" : "Configurar Spotify…") {
+            Button(Spotify.configurado ? "Claves de Spotify… (puestas)" : "Claves de Spotify… (opcional)") {
                 Spotify.pedirCredenciales()
             }
+            Button(ConfigBusqueda.configurado ? "Configurar búsqueda web… (Brave)" : "Configurar búsqueda web… (solo Wikipedia)") {
+                ConfigBusqueda.pedirClave()
+            }
+            Picker("Voz", selection: $estado.vozElegida) {
+                ForEach(VozNeural.voces, id: \.id) { Text($0.nombre).tag($0.id) }
+            }
+            Button("Ciudad para el tiempo…") { Tiempo.pedirCiudad() }
+            Button("Ver registro") { Registro.ensenar() }
             Divider()
             Button("Salir") {
                 NSApplication.shared.terminate(nil)

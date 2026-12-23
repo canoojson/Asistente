@@ -35,6 +35,18 @@
       "version": {
         "up-to-next-major-version": "1.4.0",
       },
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/ml-explore/mlx-swift",
+      "version": {
+        "up-to-next-minor-version": "0.33.1",
+      },
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/Neywa-Labs/mlx-audio-swift",
+      "version": {
+        "up-to-next-minor-version": "0.2.2",
+      },
     },
   ],
   "files": [
@@ -100,6 +112,18 @@
           "package": "swift-transformers",
           "product-name": "Tokenizers",
           "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "mlx-audio-swift",
+          "product-name": "MLXAudioTTS",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "mlx-audio-swift",
+          "product-name": "MLXAudioCore",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "mlx-swift",
+          "product-name": "MLX",
+          "build-phase": { "build-phase": "frameworks" },
         },
       ],
       "build-settings": {
@@ -118,7 +142,7 @@
         "ENABLE_RESOURCE_ACCESS_CALENDARS": "YES",
         "ENABLE_RESOURCE_ACCESS_CAMERA": "NO",
         "ENABLE_RESOURCE_ACCESS_CONTACTS": "YES",
-        "ENABLE_RESOURCE_ACCESS_LOCATION": "NO",
+        "ENABLE_RESOURCE_ACCESS_LOCATION": "YES",
         "ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY": "NO",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "Asistente/Info.plist",

@@ -17,7 +17,8 @@ import FoundationModels
 enum Herramientas {
     static var todas: [any Tool] {
         [AbrirApp(), PonerMusica(), ControlarMusica(), CambiarVolumen(), CrearRecordatorio(),
-         CrearEvento(), ConsultarAgenda(), EjecutarAtajo(), PonerTemporizador(), EnviarMensaje()]
+         CrearEvento(), ConsultarAgenda(), EjecutarAtajo(), PonerTemporizador(), EnviarMensaje(),
+         ConsultarTiempo(), BuscarSitiosCerca(), BuscarEnInternet(), AbrirWeb(), BuscarViaje()]
     }
 
     /// Para que el temporizador pueda hablar cuando acaba (lo rellena AppState).
@@ -35,12 +36,17 @@ enum Turno {
     private static var rechazos = 0
     private static let maximo = 3
 
+    /// Si una herramienta sabe exactamente qué ha pasado, su frase se dice tal cual,
+    /// sin que el modelo la adorne ("está disponible en Spotify" cuando no lo había puesto).
+    static var respuestaExacta: String?
+
     static var algoHecho: Bool { !hechas.isEmpty }
     /// Si esta petición se ha abortado por bucle.
     private(set) static var cortado = false
 
     static func empezar() {
         hechas = []
+        respuestaExacta = nil
         rechazos = 0
         cortado = false
     }
@@ -203,7 +209,9 @@ nonisolated struct PonerMusica: Tool {
         }
         let consulta = Musica.limpiarConsulta(arguments.consulta)
         guard !consulta.isEmpty else { return "No he entendido qué quieres poner." }
-        return await Musica.controlar(.buscar, consulta: consulta, en: pedido, tipo: tipo)
+        let resultado = await Musica.controlar(.buscar, consulta: consulta, en: pedido, tipo: tipo)
+        await MainActor.run { Turno.respuestaExacta = resultado }
+        return resultado
     }
 }
 
@@ -238,6 +246,51 @@ nonisolated enum Fechas {
             if let fecha = f.date(from: t) { return fecha }
         }
         return try? Date(t, strategy: .iso8601)
+    }
+
+    /// "mañana", "el viernes", "28 de diciembre", "el 28" o una fecha escrita → ese día.
+    /// Lo calcula el código porque el modelo pequeño se equivoca (para "mañana" daba el día 1).
+    static func entender(_ texto: String, hoy: Date = Date()) -> Date? {
+        if let fecha = leer(texto) { return fecha }
+        let t = Apps.normalizar(texto)
+        let cal = Calendar.current
+        let inicio = cal.startOfDay(for: hoy)
+        func dentroDe(_ n: Int) -> Date? { cal.date(byAdding: .day, value: n, to: inicio) }
+
+        if t.contains("pasado manana") { return dentroDe(2) }
+        // "esta mañana" y "hoy por la mañana" son hoy.
+        if t.contains("hoy") || t.contains("ahora") || t.contains("esta ") { return inicio }
+        if t.contains("manana") && !t.contains("por la manana") || t.contains("manana por") { return dentroDe(1) }
+
+        let palabras = t.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let meses = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+                     "septiembre", "octubre", "noviembre", "diciembre"]
+        if let numero = palabras.compactMap({ Int($0) }).first, (1...31).contains(numero) {
+            var c = DateComponents(day: numero)
+            if let mes = meses.firstIndex(where: palabras.contains) { c.month = mes + 1 }
+            // Un segundo antes, para que hoy mismo también valga.
+            return cal.nextDate(after: inicio.addingTimeInterval(-1), matching: c, matchingPolicy: .nextTime)
+        }
+        let dias = ["domingo", "lunes", "martes", "miercoles", "jueves", "viernes", "sabado"]
+        if t.contains("fin de semana") || t.contains("finde") {
+            return cal.nextDate(after: inicio.addingTimeInterval(-1), matching: DateComponents(weekday: 7), matchingPolicy: .nextTime)
+        }
+        if let dia = dias.firstIndex(where: palabras.contains) {
+            return cal.nextDate(after: inicio.addingTimeInterval(-1), matching: DateComponents(weekday: dia + 1), matchingPolicy: .nextTime)
+        }
+        return nil
+    }
+
+    /// Los próximos días ya calculados, para las instrucciones del modelo.
+    static func calendario(dias: Int = 8, desde hoy: Date = Date()) -> String {
+        (0..<dias).compactMap { n in
+            guard let d = Calendar.current.date(byAdding: .day, value: n, to: hoy) else { return nil }
+            let nombre = d.formatted(.dateTime.weekday(.wide).locale(.init(identifier: "es_ES")))
+            let c = Calendar.current.dateComponents([.year, .month, .day], from: d)
+            let pista = ["hoy, ", "mañana, ", "pasado mañana, "]
+            return (n < 3 ? pista[n] : n == 7 ? "el próximo " : "") + nombre
+                + String(format: " = %04d-%02d-%02d", c.year!, c.month!, c.day!)
+        }.joined(separator: "; ")
     }
 
     static func decir(_ fecha: Date, hora: Bool = true) -> String {
@@ -311,7 +364,7 @@ nonisolated struct CrearRecordatorio: Tool {
     @Generable nonisolated struct Arguments {
         @Guide(description: "Qué hay que recordar, corto")
         let titulo: String
-        @Guide(description: "Cuándo avisar, con formato yyyy-MM-dd HH:mm. Vacío si no se dijo cuándo")
+        @Guide(description: "Cuándo avisar, con formato yyyy-MM-dd HH:mm. Si dijo el día pero no la hora, a las 09:00. Vacío si no se dijo cuándo")
         let cuando: String?
     }
 

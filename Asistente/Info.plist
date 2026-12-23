@@ -8,6 +8,10 @@
 	<string>Para consultar tu agenda y crear eventos cuando se lo pides al asistente</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Para crear recordatorios cuando se lo pides al asistente</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Para decirte el tiempo, buscar sitios cerca y saber desde dónde sales de viaje</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Para decirte el tiempo, buscar sitios cerca y saber desde dónde sales de viaje</string>
 	<key>NSContactsUsageDescription</key>
 	<string>Para encontrar el teléfono de la persona a la que quieres mandar un mensaje</string>
 	<key>NSAppleEventsUsageDescription</key>
