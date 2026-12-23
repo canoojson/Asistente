@@ -66,7 +66,24 @@ enum Resumen {
             """) else { return "No he podido leer el correo. Mira si tengo permiso para controlar Mail." }
         let lineas = r.split(separator: "\n").map(String.init)
         guard let n = lineas.first.flatMap({ Int($0) }), n > 0 else { return "No tienes correo sin leer." }
-        return "Tienes \(n) \(n == 1 ? "correo" : "correos") sin leer. " + lineas.dropFirst().joined(separator: ". ") + "."
+        return "Tienes \(n) \(n == 1 ? "correo" : "correos") sin leer. " + resumen(Array(lineas.dropFirst()))
+    }
+
+    /// "Tienda <no-reply@tienda.com>: RE: Pedido" se oye fatal: "de Tienda: Pedido".
+    static func resumen(_ lineas: [String]) -> String {
+        let dichos = lineas.compactMap { l -> String? in
+            guard let r = l.range(of: ": ") else { return nil }
+            var quien = String(l[..<r.lowerBound])
+            if let arroba = quien.lastIndex(of: "@") {
+                let partes = quien[quien.index(after: arroba)...].split(separator: ".")
+                quien = partes.dropLast().last.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? quien
+            }
+            let asunto = l[r.upperBound...].replacingOccurrences(of: #"^((re|rv|fw|fwd)\s*:\s*)+"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: CharacterSet(charactersIn: " .:"))
+            return "de \(quien), \(asunto.isEmpty ? "sin asunto" : asunto)"
+        }
+        guard !dichos.isEmpty else { return "" }
+        return (dichos.count == 1 ? "El último: " : "Los últimos: ") + dichos.joined(separator: "; ") + "."
     }
 }
 

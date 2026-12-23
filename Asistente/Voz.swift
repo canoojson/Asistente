@@ -23,7 +23,13 @@ final class Voz: NSObject, AVSpeechSynthesizerDelegate {
     private var formato: AVAudioFormat?
     /// Cambia en cada `decir`/`callar`: los avisos de buffers de un turno anterior se ignoran.
     private var turno = 0
-    private var pendientes = 0
+    /// Lo que falta por sonar. Si macOS reinicia el audio (al abrir el micro, al conectar unos
+    /// auriculares), se pierde lo programado en el reproductor: con esto se vuelve a poner.
+    private var porSonar: [(buffer: AVAudioPCMBuffer, avance: Double)] = []
+    /// Cambia cada vez que se reprograma: los avisos de antes ya no cuentan.
+    private var vuelta = 0
+    /// Se espera antes de que suene la primera frase: el micro tiene que estar abierto ya.
+    var antesDeSonar: (() async -> Void)?
     private var alVaciarse: CheckedContinuation<Void, Never>?
 
     // MARK: Voz de Apple (respaldo)
@@ -43,6 +49,9 @@ final class Voz: NSObject, AVSpeechSynthesizerDelegate {
         super.init()
         sintetizador.delegate = self
         motor.attach(reproductor)
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: motor, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.audioReiniciado() }
+        }
     }
 
     func cambiarNeural(a voz: String) async throws { try await neural.cambiar(a: voz) }
@@ -71,15 +80,17 @@ final class Voz: NSObject, AVSpeechSynthesizerDelegate {
     /// Dice el texto y vuelve cuando ha terminado (o cuando alguien lo calla).
     func decir(_ texto: String) async {
         callar()
+        defer { antesDeSonar = nil }
         if formato != nil, await decirNeural(texto) { return }
         await decirApple(texto)
     }
 
     func callar() {
         turno += 1
+        vuelta += 1
         // Voz neuronal: parar suelta los buffers pendientes; despertamos a quien espera.
+        porSonar = []
         reproductor.stop()
-        pendientes = 0
         medidor.valor = 0
         alVaciarse?.resume()
         alVaciarse = nil
@@ -122,18 +133,21 @@ final class Voz: NSObject, AVSpeechSynthesizerDelegate {
             buffer.frameLength = buffer.frameCapacity
             muestras.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: muestras.count) }
 
+            if let antes = antesDeSonar {
+                antesDeSonar = nil
+                await antes()
+                guard turno == miTurno, !Task.isCancelled else { return true }
+            }
             if !motor.isRunning {
                 do { try motor.start() } catch {
                     print("No arranca el audio: \(error)")
                     return false
                 }
             }
-            pendientes += 1
             leidas += frase.count
             let avance = Double(leidas) / Double(total)
-            reproductor.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in
-                Task { @MainActor in self.bufferTerminado(miTurno, avance: avance) } // Voz vive lo que la app
-            }
+            porSonar.append((buffer, avance))
+            programar(buffer, avance: avance)
             if !reproductor.isPlaying { reproductor.play() }
             algoDicho = true
         }
@@ -142,15 +156,46 @@ final class Voz: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func esperarFin(_ miTurno: Int) async {
-        guard turno == miTurno, pendientes > 0 else { return }
+        guard turno == miTurno, !porSonar.isEmpty else { return }
+        // Pase lo que pase con el audio, no quedarse esperando para siempre.
+        let dura = porSonar.reduce(0) { $0 + Double($1.buffer.frameLength) / $1.buffer.format.sampleRate }
+        let tope = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(dura * 2 + 3))
+            guard let self, !Task.isCancelled, self.turno == miTurno else { return }
+            print("La voz se ha quedado parada; sigo")
+            self.callar()
+        }
         await withCheckedContinuation { alVaciarse = $0 }
+        tope.cancel()
     }
 
-    private func bufferTerminado(_ deTurno: Int, avance: Double) {
-        guard deTurno == turno else { return }
+    private func programar(_ buffer: AVAudioPCMBuffer, avance: Double) {
+        let miVuelta = vuelta
+        reproductor.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in
+            Task { @MainActor in self.bufferTerminado(miVuelta, avance: avance) } // Voz vive lo que la app
+        }
+    }
+
+    private func audioReiniciado() {
+        guard !porSonar.isEmpty else { return }
+        print("macOS ha reiniciado el audio; sigo por donde iba")
+        vuelta += 1
+        reproductor.stop()
+        do {
+            if !motor.isRunning { try motor.start() }
+            for p in porSonar { programar(p.buffer, avance: p.avance) }
+            reproductor.play()
+        } catch {
+            print("No vuelve el audio: \(error)")
+            callar()
+        }
+    }
+
+    private func bufferTerminado(_ deVuelta: Int, avance: Double) {
+        guard deVuelta == vuelta else { return }
         alAvanzar(avance)
-        pendientes = max(pendientes - 1, 0)
-        if pendientes == 0 {
+        if !porSonar.isEmpty { porSonar.removeFirst() }
+        if porSonar.isEmpty {
             medidor.valor = 0
             alVaciarse?.resume()
             alVaciarse = nil

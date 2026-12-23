@@ -7,7 +7,7 @@
 //
 //  La búsqueda usa la API oficial de Brave Search si hay clave en el Llavero
 //  (se pide desde el menú; plan gratuito en api-dashboard.search.brave.com).
-//  Sin clave, tira de la API abierta de Wikipedia en español.
+//  Sin clave, varios artículos de la Wikipedia en español y titulares que vengan al caso.
 //
 
 import AppKit
@@ -59,19 +59,25 @@ nonisolated enum Buscador {
             do {
                 return try await brave(consulta, clave: clave)
             } catch {
-                print("Brave Search falló (\(error)); pruebo con Wikipedia")
+                print("Brave Search falló (\(error)); pruebo sin clave")
             }
         }
-        // Sin clave: titulares recientes (sirven para lo de hoy) y Wikipedia (para lo demás).
-        let titulares = await Noticias.titulares(consulta, maximo: 4)
-        do {
-            let wiki = try await wikipedia(consulta)
-            return titulares.isEmpty ? wiki : recortar("Titulares recientes: " + titulares.joined(separator: "; ") + ".\n" + wiki)
-        } catch {
-            if !titulares.isEmpty { return recortar("Titulares recientes: " + titulares.joined(separator: "; ") + ".") }
-            print("Wikipedia falló: \(error)")
-            return "No he podido buscar en internet ahora mismo."
-        }
+        let encontrado = await fuentes(consulta, porArticulo: 420)
+        return encontrado.isEmpty ? "No he encontrado nada fiable sobre \(consulta). Dilo así, sin inventar."
+            : recortar("Comprueba cuál de estas fuentes responde de verdad a la pregunta; puede que ninguna:\n" + encontrado)
+    }
+
+    /// Sin clave: varios artículos de la Wikipedia y los titulares que vengan al caso.
+    static func fuentes(_ consulta: String, porArticulo: Int = 700) async -> String {
+        async let titulares = Noticias.titulares(consulta, maximo: 8)
+        async let articulos = wikipedia(consulta, porArticulo: porArticulo)
+        let buscadas = Texto.palabras(consulta)
+        // Google Noticias siempre devuelve algo: solo valen los que compartan casi todas las palabras.
+        let utiles = await titulares.filter { buscadas.intersection(Texto.palabras($0)).count >= max(2, buscadas.count - 1) }.prefix(3)
+        var trozos: [String] = []
+        do { trozos = try await articulos } catch { print("Wikipedia falló: \(error)") }
+        if !utiles.isEmpty { trozos.append("Titulares de estos días: " + utiles.joined(separator: "; ")) }
+        return trozos.map { "- " + $0 }.joined(separator: "\n")
     }
 
     // MARK: Brave Search API
@@ -111,23 +117,81 @@ nonisolated enum Buscador {
 
     // MARK: Wikipedia (sin clave)
 
-    private static func wikipedia(_ consulta: String) async throws -> String {
+    private static func wikipedia(_ consulta: String, porArticulo: Int) async throws -> [String] {
         var c = URLComponents(string: "https://es.wikipedia.org/w/api.php")!
-        c.queryItems = [.init(name: "action", value: "query"), .init(name: "list", value: "search"),
-                        .init(name: "srsearch", value: consulta), .init(name: "srlimit", value: "3"),
-                        .init(name: "format", value: "json")]
-        let busqueda = try await pedirJSON(c.url!)
-        let titulos = ((busqueda["query"] as? [String: Any])?["search"] as? [[String: Any]])?
-            .compactMap { $0["title"] as? String } ?? []
-        guard let titulo = titulos.first,
-              let ruta = titulo.replacingOccurrences(of: " ", with: "_")
-                .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-              let url = URL(string: "https://es.wikipedia.org/api/rest_v1/page/summary/\(ruta)")
-        else { return "No he encontrado nada sobre \(consulta)." }
-        let resumen = try await pedirJSON(url)
-        let extracto = resumen["extract"] as? String ?? ""
-        return recortar("Según la Wikipedia (\(titulo)): \(extracto)"
-            + "\nSi esto no contesta a la pregunta, dile al usuario que para buscar datos de hoy falta poner la clave de Brave Search en el menú.")
+        c.queryItems = [.init(name: "action", value: "query"), .init(name: "format", value: "json"),
+                        .init(name: "generator", value: "search"), .init(name: "gsrsearch", value: consulta), .init(name: "gsrlimit", value: "5"),
+                        .init(name: "prop", value: "extracts"), .init(name: "exintro", value: "1"), .init(name: "explaintext", value: "1"),
+                        .init(name: "exlimit", value: "5")]
+        let json = try await pedirJSON(c.url!)
+        let paginas = ((json["query"] as? [String: Any])?["pages"] as? [String: [String: Any]])?.values.map { $0 } ?? []
+        return paginas.sorted { ($0["index"] as? Int ?? 9) < ($1["index"] as? Int ?? 9) }.enumerated().compactMap { i, p in
+            guard let titulo = p["title"] as? String, let texto = p["extract"] as? String, !texto.isEmpty else { return nil }
+            let limpio = alisar(texto)
+            // Los primeros suelen ser los buenos: más sitio para ellos.
+            return "\(titulo): " + Saber.loQueToca(limpio, consulta: consulta, maximo: i < 2 ? porArticulo * 2 : porArticulo / 3)
+        }
+    }
+
+    /// El principio de un artículo por su título exacto; nil si no existe.
+    static func articulo(_ titulo: String) async -> String? {
+        var c = URLComponents(string: "https://es.wikipedia.org/w/api.php")!
+        c.queryItems = [.init(name: "action", value: "query"), .init(name: "format", value: "json"), .init(name: "prop", value: "extracts"),
+                        .init(name: "exintro", value: "1"), .init(name: "explaintext", value: "1"), .init(name: "redirects", value: "1"),
+                        .init(name: "titles", value: titulo)]
+        guard let json = try? await pedirJSON(c.url!),
+              let p = ((json["query"] as? [String: Any])?["pages"] as? [String: [String: Any]])?.values.first,
+              let texto = p["extract"] as? String, !texto.isEmpty else { return nil }
+        return "\(titulo): " + Saber.loQueToca(alisar(texto), consulta: "quien gano campeon", maximo: 1500)
+    }
+
+    /// El trozo de cada artículo donde sale lo buscado: a menudo está lejos de la introducción.
+    static func fragmentos(_ consulta: String) async -> [String] {
+        var c = URLComponents(string: "https://es.wikipedia.org/w/api.php")!
+        c.queryItems = [.init(name: "action", value: "query"), .init(name: "format", value: "json"), .init(name: "list", value: "search"),
+                        .init(name: "srsearch", value: consulta), .init(name: "srlimit", value: "8"), .init(name: "srprop", value: "snippet")]
+        guard let json = try? await pedirJSON(c.url!),
+              let lista = (json["query"] as? [String: Any])?["search"] as? [[String: Any]] else { return [] }
+        return lista.compactMap { r in
+            guard let titulo = r["title"] as? String, let s = r["snippet"] as? String, !s.isEmpty else { return nil }
+            return "\(titulo) (fragmento): …\(alisar(limpiar(s)))…"
+        }
+    }
+
+    static func wikisource(_ titulo: String) async -> String? {
+        var c = URLComponents(string: "https://es.wikisource.org/w/api.php")!
+        c.queryItems = [.init(name: "action", value: "query"), .init(name: "format", value: "json"), .init(name: "prop", value: "extracts"),
+                        .init(name: "explaintext", value: "1"), .init(name: "titles", value: titulo)]
+        guard let json = try? await pedirJSON(c.url!) else { return nil }
+        return ((json["query"] as? [String: Any])?["pages"] as? [String: [String: Any]])?.values.first?["extract"] as? String
+    }
+
+    /// Artículos enteros, no solo el principio: para comprobar un dato suelto.
+    static func completos(_ consulta: String, maximo: Int) async -> [String] {
+        var c = URLComponents(string: "https://es.wikipedia.org/w/api.php")!
+        c.queryItems = [.init(name: "action", value: "query"), .init(name: "format", value: "json"), .init(name: "list", value: "search"),
+                        .init(name: "srsearch", value: consulta), .init(name: "srlimit", value: String(maximo))]
+        guard let json = try? await pedirJSON(c.url!),
+              let lista = (json["query"] as? [String: Any])?["search"] as? [[String: Any]] else { return [] }
+        var textos: [String] = []
+        for titulo in lista.compactMap({ $0["title"] as? String }) {
+            var u = URLComponents(string: "https://es.wikipedia.org/w/api.php")!
+            u.queryItems = [.init(name: "action", value: "query"), .init(name: "format", value: "json"), .init(name: "prop", value: "extracts"),
+                            .init(name: "explaintext", value: "1"), .init(name: "titles", value: titulo)]
+            guard let j = try? await pedirJSON(u.url!),
+                  let t = ((j["query"] as? [String: Any])?["pages"] as? [String: [String: Any]])?.values.first?["extract"] as? String else { continue }
+            textos.append("\(titulo): \(alisar(t))")
+        }
+        return textos
+    }
+
+    /// En una línea, y sin puntos de siglas, que parten las frases ("F. C.").
+    private static func alisar(_ s: String) -> String {
+        s.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "\u{200B}", with: "")
+            .replacingOccurrences(of: #"\bF\. ?C\."#, with: "FC", options: .regularExpression)
+            .replacingOccurrences(of: #"\bC\. ?F\."#, with: "CF", options: .regularExpression)
+            .replacingOccurrences(of: #"\b([ad])\. ?C\."#, with: "$1.C.", options: .regularExpression)
     }
 
     private static func pedirJSON(_ url: URL) async throws -> [String: Any] {

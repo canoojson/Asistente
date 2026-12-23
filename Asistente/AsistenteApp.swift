@@ -23,7 +23,7 @@ struct AsistenteApp: App {
                 Text("Tú: \(estado.ultimaPregunta)")
             }
             if !estado.ultimaRespuesta.isEmpty {
-                Text("Asistente: \(estado.ultimaRespuesta)")
+                Text("\(Nombre.actual): \(estado.ultimaRespuesta)")
                     .lineLimit(6)
                 if let motor = estado.ultimoMotor {
                     Text("Ha contestado: \(motor.rawValue)")
@@ -51,6 +51,8 @@ struct AsistenteApp: App {
             Button("Ciudad para el tiempo…") { Tiempo.pedirCiudad() }
             Button("Extensiones…") { Extensiones.ensenarCarpeta() }
             Button("Ver registro") { Registro.ensenar() }
+            Button("Esto ha ido mal…") { Fallos.preguntarYGuardar() }
+                .disabled(estado.ultimaPregunta.isEmpty)
             Divider()
             Button("Salir") {
                 NSApplication.shared.terminate(nil)

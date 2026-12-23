@@ -44,8 +44,16 @@ enum Turno {
     /// Si esta petición se ha abortado por bucle.
     private(set) static var cortado = false
 
+    static var pusoMusica: Bool { hechas.contains { $0.hasPrefix("ponerMusica") } }
+    /// El modelo pequeño oye el nombre de un grupo y lo pone: aquí se decide si de verdad se ha pedido.
+    static var musicaVetada = false
+    static let ensayo = CommandLine.arguments.contains("--bateria")
+    static var ensayadas: [String] = []
+    static var dicho = ""
+
     static func empezar() {
         hechas = []
+        musicaVetada = false
         respuestaExacta = nil
         rechazos = 0
         cortado = false
@@ -53,6 +61,11 @@ enum Turno {
 
     /// nil si se puede ejecutar; si no, el texto que recibe el modelo en lugar del resultado.
     static func permitir(_ llamada: String) throws -> String? {
+        // En la batería no se toca nada: se apunta lo que habría hecho.
+        if ensayo, !llamada.hasPrefix("buscarEnInternet"), !llamada.hasPrefix("consultar") {
+            ensayadas.append(llamada)
+            return "Hecho."
+        }
         print("🔧 \(llamada)")
         if hechas.contains(llamada) || hechas.count >= maximo {
             rechazos += 1
@@ -195,6 +208,11 @@ nonisolated struct PonerMusica: Tool {
     }
 
     @concurrent func call(arguments: Arguments) async throws -> String {
+        let dicho = await Turno.dicho
+        if await Turno.musicaVetada || !Saber.pideMusica(dicho, consulta: arguments.consulta) {
+            print("🚫 ponerMusica sin que lo haya pedido: \(arguments.consulta)")
+            return "El usuario NO ha pedido música: está hablando de ella. No pongas nada; contesta a lo que ha dicho en una frase."
+        }
         if let alto = try await Turno.permitir("\(name): \(arguments)") { return alto }
         let pedido: Reproductor? = switch arguments.app {
         case .spotify: .spotify

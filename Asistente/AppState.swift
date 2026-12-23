@@ -60,6 +60,56 @@ final class AppState {
             ponerAtencion()
         }
     }
+    /// Tras contestar, seguir escuchando un momento; y poder cortarle mientras habla.
+    var seguirHablando = UserDefaults.standard.object(forKey: "seguirHablando") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(seguirHablando, forKey: "seguirHablando") }
+    }
+    var nombre = Nombre.actual {
+        didSet { Nombre.actual = nombre }
+    }
+    /// Lo que se cuenta en Ajustes mientras aprende cómo suena su nombre; nil si no está en ello.
+    var aprendizaje: String?
+    private(set) var aprendiendoNombre = false
+
+    /// Lo dices tres veces y guarda cómo le llega.
+    func aprenderNombre() {
+        guard !aprendiendoNombre, Nombre.esPropio, fase == .reposo else { return }
+        aprendiendoNombre = true
+        atencion?.cancel()
+        activacion.apagar()
+        aprendizaje = "Di «oye, \(Nombre.actual)» y espera un momento. Tres veces."
+        Task {
+            var veces = 0, claras = 0
+            activacion.aprendiendo = { [weak self] oido in
+                veces += 1
+                Grabadora.guardar("nombre")
+                Grabadora.vaciar()
+                if Activacion.trasLaPalabra(oido) != nil { claras += 1 }
+                else if let frase = Nombre.aprendible(oido) { Nombre.aprendidos.append(frase); claras += 1 }
+                print("👂 Aprendiendo el nombre: «\(oido)»")
+                self?.aprendizaje = "\(veces) de 3. He oído «\(oido)»."
+            }
+            await activacion.encender()
+            let inicio = Date()
+            while veces < 3, Date().timeIntervalSince(inicio) < 25, fase == .reposo { try? await Task.sleep(for: .milliseconds(200)) }
+            activacion.aprendiendo = nil
+            activacion.apagar()
+            aprendiendoNombre = false
+            aprendizaje = veces == 0 ? "No te he oído. Prueba otra vez."
+                : claras >= 2 ? "Listo, ya lo reconozco."
+                : "Lo oigo distinto cada vez o muy parecido a una frase corriente. Prueba otra vez o con otro nombre."
+            ponerAtencion()
+        }
+    }
+
+    var guardarAudio = Grabadora.activa {
+        didSet { Grabadora.activa = guardarAudio }
+    }
+    private var via = "prueba"
+
+    private let conversacion = Conversacion()
+    private var enConversacion = false
+    private var teclaEnConversacion = false
     private let activacion = Activacion()
     private var porPalabra = false
     private var atencion: Task<Void, Never>?
@@ -95,6 +145,69 @@ final class AppState {
             return
         }
 
+        if let i = CommandLine.arguments.firstIndex(of: "--probar-lectura") {
+            let args = Array(CommandLine.arguments[(i + 1)...])
+            Task {
+                do { try await VozNeural().lecturas(args) } catch { print("Falló: \(error)") }
+                exit(0)
+            }
+            return
+        }
+
+        // Cuánto de lo que dice se oye a sí mismo por el micro, con y sin cancelación de eco.
+        if CommandLine.arguments.contains("--probar-eco") {
+            Task { [self] in
+                // Que con la cancelación puesta el micro no se quede sordo: ruido de la habitación, en dB.
+                if CommandLine.arguments.contains("--callado") { print("MICRO: \(await Conversacion.ruido(sinEco: true))") }
+                if CommandLine.arguments.contains("--callado") { exit(0) }
+                await voz.prepararNeural()
+                for frase in ["Hoy en Valencia habrá cielo nublado, con máxima de 17 grados y mínima de 7 grados. No se espera lluvia.",
+                              "¡Vaya! ¿Qué te preocupa ahora?", "Te recomiendo «Los otros», de Alejandro Amenábar: da miedo sin enseñar casi nada."] {
+                    var cortado = false
+                    conversacion.alInterrumpir = { cortado = true }
+                    let tarde = CommandLine.arguments.contains("--tarde") // a mala idea, con la voz ya sonando
+                    if tarde { Task { try? await Task.sleep(for: .seconds(3)); await conversacion.encender(diciendo: Lectura.preparar(frase)) } }
+                    else { abrirMicro(diciendo: frase) }
+                    let t = Date()
+                    await voz.decir(frase)
+                    print("dicho en \(String(format: "%.1f", Date().timeIntervalSince(t))) s")
+                    conversacion.heAcabado()
+                    print("ECO suyas \(conversacion.cuentas.eco), ajenas \(conversacion.cuentas.ajenas), restos \(conversacion.restos), pico \(conversacion.medidor.pico), se corta solo: \(cortado)")
+                    conversacion.apagar()
+                    conversacion.medidor.reiniciar()
+                    try? await Task.sleep(for: .milliseconds(700))
+                }
+                exit(0)
+            }
+            return
+        }
+
+        // --bateria <fichero.json> [--rapida] [--solo "texto"]: además, la personal si existe.
+        if let i = CommandLine.arguments.firstIndex(of: "--bateria"), i + 1 < CommandLine.arguments.count {
+            let args = CommandLine.arguments
+            let propia = Diagnostico.carpeta.appending(path: "bateria.json")
+            let ficheros = [URL(filePath: args[i + 1])] + (FileManager.default.fileExists(atPath: propia.path) ? [propia] : [])
+            let solo = args.firstIndex(of: "--solo").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+            Task { [cerebro] in
+                exit(await Bateria.pasar(ficheros, rapida: args.contains("--rapida"), solo: solo, con: cerebro) == 0 ? 0 : 1)
+            }
+            return
+        }
+
+        // Para probar respuestas sin voz ni micro, y sin cerrar la copia que esté en uso.
+        if let i = CommandLine.arguments.firstIndex(of: "--contestar") {
+            let preguntas = CommandLine.arguments[(i + 1)...]
+            Task { [cerebro] in
+                for p in preguntas {
+                    let inicio = Date()
+                    let c = try? await cerebro.responder(p)
+                    print("P: \(p)\nR (\(c?.motor.rawValue ?? "error"), \(Int(Date().timeIntervalSince(inicio) * 10)) décimas): \(c?.texto ?? "-")")
+                }
+                exit(0)
+            }
+            return
+        }
+
         transcriptor.medidor = isla.modelo.medidorMicro
         transcriptor.alOir = { [isla] in isla.modelo.textoEnVivo = $0 }
         voz.medidor = isla.modelo.medidorVoz
@@ -121,13 +234,47 @@ final class AppState {
             guard let self, self.porPalabra else { return }
             self.porPalabra = false
             print("Has dicho (por la palabra): \(orden)")
+            via = "por la palabra"
+            Grabadora.guardar("palabra")
             self.fase = .pensando
             self.pensar(sobre: orden)
+        }
+        conversacion.medidor = isla.modelo.medidorMicro
+        conversacion.alInterrumpir = { [weak self] in
+            guard let self, self.fase == .hablando else { return }
+            self.respuesta?.cancel()
+            self.voz.callar()
+            self.enConversacion = true
+            self.isla.modelo.textoEnVivo = ""
+            self.fase = .escuchando
+        }
+        conversacion.alOir = { [isla] in
+            isla.modelo.conRespuesta = false
+            isla.modelo.textoEnVivo = $0
+        }
+        conversacion.alTerminar = { [weak self] dicho in
+            guard let self, self.enConversacion else { return }
+            self.enConversacion = false
+            // "Vale" es un sí si acaba de preguntar algo; si no, es que ya está.
+            let esperaRespuesta = Confirmacion.esperando || Mensajes.pendiente != nil
+            if dicho.isEmpty || !esperaRespuesta && Eco.despide(dicho) {
+                print(dicho.isEmpty ? "Nadie ha dicho nada más; cierro el micro" : "Fin de la conversación")
+                self.fase = .reposo
+                Musica.reanudarSiProcede()
+                return
+            }
+            print("Has dicho (seguido): \(dicho)")
+            via = "seguido"
+            Grabadora.guardar("seguido")
+            self.escrito = false
+            self.fase = .pensando
+            self.pensar(sobre: dicho)
         }
         isla.modelo.alEnviar = { [weak self] in self?.enviarEscrito($0) }
         isla.modelo.alCancelarEscritura = { [isla] in isla.cerrar() }
         KeyboardShortcuts.onKeyDown(for: .escribir) { [weak self] in self?.escribir() }
 
+        Grabadora.limpiar()
         Sistema.quedarmeSolo()
         Sistema.remapearTeclaMicro()
 
@@ -170,18 +317,22 @@ final class AppState {
         KeyboardShortcuts.onKeyDown(for: .hablar) { [weak self] in
             guard let self else { return }
             // Si seguía escuchando es que se perdió el soltar (un aviso de macOS, por ejemplo): de cero.
-            if self.escuchando { print("🎤 pulsada otra vez sin haberla soltado; empiezo de nuevo") }
+            if self.escuchando, !self.enConversacion { print("🎤 pulsada otra vez sin haberla soltado; empiezo de nuevo") }
             self.empezarAEscuchar()
         }
         KeyboardShortcuts.onKeyUp(for: .hablar) { [weak self] in
             guard let self, self.escuchando else { return }
-            self.dejarDeEscuchar()
+            if self.teclaEnConversacion {
+                self.teclaEnConversacion = false
+                self.conversacion.soltar()
+            } else { self.dejarDeEscuchar() }
         }
     }
 
     /// Escucha la palabra solo en reposo: ni mientras habla él (se oiría a sí mismo) ni con la tecla.
     private func ponerAtencion() {
         atencion?.cancel()
+        if aprendiendoNombre { return }
         if manosLibres && fase == .reposo {
             atencion = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(600))
@@ -195,6 +346,7 @@ final class AppState {
 
     func escribir() {
         guard !escuchando else { return }
+        dejarConversacion()
         respuesta?.cancel()
         voz.callar()
         fase = .reposo
@@ -207,6 +359,7 @@ final class AppState {
         voz.callar()
         escrito = true
         print("Has escrito: \(texto)")
+        via = "escrito"
         isla.modelo.textoEnVivo = texto
         fase = .pensando
         pensar(sobre: texto)
@@ -232,12 +385,25 @@ final class AppState {
     }
 
     private func empezarAEscuchar() {
+        if conversacion.sostener() {
+            respuesta?.cancel()
+            voz.callar()
+            escrito = false
+            enConversacion = true
+            teclaEnConversacion = true
+            isla.modelo.textoEnVivo = ""
+            isla.modelo.conRespuesta = false
+            fase = .escuchando
+            print("Escuchando (con el micro que ya estaba abierto)")
+            return
+        }
         // Si estaba pensando o hablando, lo cortamos: manda lo nuevo.
         respuesta?.cancel()
         voz.callar()
         escrito = false
         porPalabra = false
         activacion.apagar() // un solo micro abierto
+        dejarConversacion()
         isla.modelo.textoEnVivo = ""
         fase = .escuchando
         Ubicacion.actualizar() // mientras hablas, para tenerla al contestar
@@ -263,8 +429,15 @@ final class AppState {
         }
     }
 
+    private func dejarConversacion() {
+        enConversacion = false
+        teclaEnConversacion = false
+        conversacion.apagar()
+    }
+
     private func cancelarEscucha() {
         tope?.cancel()
+        dejarConversacion()
         if porPalabra { porPalabra = false; activacion.apagar() }
         fase = .reposo
         encolar { [self] in transcriptor.descartar() }
@@ -277,6 +450,8 @@ final class AppState {
         encolar { [self] in
             let texto = await transcriptor.terminar().trimmingCharacters(in: .whitespacesAndNewlines)
             let pico = isla.modelo.medidorMicro.pico
+            via = "con la tecla"
+            Grabadora.guardar("tecla")
             print("Has dicho: \(texto) (volumen máximo \(String(format: "%.2f", pico)))")
             if texto.isEmpty, pico == 0, fase == .pensando {
                 responderEnVoz("No me llega sonido del micrófono.")
@@ -294,6 +469,13 @@ final class AppState {
             Musica.reanudarSiProcede()
             return
         }
+        // "Eso ha estado mal" habla de la respuesta de antes: no se pregunta a nadie ni la sustituye.
+        if Fallos.esMarca(texto) {
+            let hecho = Fallos.guardar(nota: Fallos.nota(texto))
+            respuesta = Task { [self] in await hablar(hecho ? "Apuntado, con todo lo de esa respuesta." : "No tengo ninguna respuesta reciente que apuntar.", seguir: true) }
+            return
+        }
+        Fallos.empieza(texto, via: via)
         ultimaPregunta = texto
         isla.modelo.textoEnVivo = texto
 
@@ -301,7 +483,7 @@ final class AppState {
         if Mensajes.pendiente != nil {
             switch Mensajes.interpretar(texto) {
             case .si:
-                respuesta = Task { [self] in await hablar(await Mensajes.enviarPendiente()) }
+                respuesta = Task { [self] in await hablar(await Mensajes.enviarPendiente(), seguir: true) }
                 return
             case .no:
                 Mensajes.pendiente = nil
@@ -323,14 +505,16 @@ final class AppState {
                 // Si ha preparado un mensaje, la pregunta de confirmación la hacemos nosotros,
                 // con el texto exacto, en vez de fiarnos de cómo lo cuente el modelo.
                 contestacion = Mensajes.pendiente?.pregunta ?? c.texto
+                Fallos.contesta(contestacion, c.motor.rawValue)
             } catch is CancellationError {
                 return
             } catch {
                 print("Error al pensar: \(error)")
                 contestacion = "Lo siento, no he podido contestar a eso."
+                Fallos.contesta(contestacion, "error: \(error)")
             }
             guard !Task.isCancelled else { return }
-            await hablar(contestacion, voz: voz)
+            await hablar(contestacion, voz: voz, seguir: true)
         }
     }
 
@@ -338,7 +522,7 @@ final class AppState {
         respuesta = Task { [self] in await hablar(texto) }
     }
 
-    private func hablar(_ texto: String, voz dicho: String? = nil) async {
+    private func hablar(_ texto: String, voz dicho: String? = nil, seguir: Bool = false) async {
         let limpio = Self.paraLeer(texto)
         ultimaRespuesta = limpio
         isla.modelo.progreso = 0
@@ -352,11 +536,33 @@ final class AppState {
         }
         print("Respuesta: \(limpio)")
         fase = .hablando
+        let conMicro = seguir && seguirHablando && preguntasDePrueba.isEmpty 
+            && (!CommandLine.arguments.contains("--preguntar") || CommandLine.arguments.contains("--con-micro"))
+        // A la vez que prepara la primera frase, para no tardar más en contestar.
+        if conMicro { abrirMicro(diciendo: dicho ?? limpio) }
         await voz.decir(dicho ?? limpio)
         guard !Task.isCancelled, fase == .hablando else { return }
+        if conMicro, conversacion.encendida {
+            enConversacion = true
+            fase = .escuchando
+            isla.modelo.textoEnVivo = ""
+            isla.modelo.conRespuesta = true // se sigue viendo hasta que digas algo
+            conversacion.heAcabado()
+            return
+        }
         fase = .reposo
         Musica.reanudarSiProcede()
         siguientePreguntaDePrueba()
+    }
+
+    /// Se abre a la vez que se prepara la primera frase, y esta no suena hasta que esté abierto:
+    /// si se abre ya sonando, macOS reinicia el audio y se corta.
+    private func abrirMicro(diciendo texto: String) {
+        let abrir = Task { () async throws -> Bool in
+            await self.conversacion.encender(diciendo: Lectura.preparar(texto))
+            return true
+        }
+        voz.antesDeSonar = { _ = await conLimite(.seconds(2), abrir) }
     }
 
     private func demoIsla() {
@@ -412,6 +618,7 @@ final class AppState {
     }
 
     func callar() {
+        dejarConversacion()
         respuesta?.cancel()
         voz.callar()
         if fase != .escuchando { fase = .reposo }

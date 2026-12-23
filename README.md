@@ -6,7 +6,7 @@ Vive en la barra de menús. Mantienes pulsada la tecla 🎤 del teclado, hablas,
 
 ## Qué sabe hacer
 
-- **Responder preguntas** con el modelo de Apple Intelligence o, si la pregunta es compleja, con Qwen3 8B ejecutado en el Mac con MLX.
+- **Responder preguntas**: las de saber («¿cuándo se aprobó…?») las contesta Qwen3 8B en el Mac, con MLX, tras leer varios artículos de la Wikipedia y titulares; para ello se envían las palabras de la búsqueda a Wikipedia y Google Noticias (y a la búsqueda de iTunes si preguntas quién canta algo). Los nombres y cifras que no salen en las fuentes se vuelven a buscar y, si no aparecen, se quitan o te avisa. Si le dices que se equivoca, vuelve a buscar. «Búscalo por internet» abre en Brave lo último que preguntaste. El resto lo lleva el modelo de Apple Intelligence.
 - **Abrir apps** por su nombre en castellano («abre la Calculadora», «abre Ajustes del Sistema»).
 - **Música**: reproducir, pausar, pasar canción y decir qué suena (Música y Spotify). Busca y pone lo que pidas de tu biblioteca de Música; en Spotify busca en todo su catálogo, sin claves.
 - **Volumen** del Mac.
@@ -24,7 +24,8 @@ Vive en la barra de menús. Mantienes pulsada la tecla 🎤 del teclado, hablas,
 - **El tiempo**, ahora y a quince días, con [Open-Meteo](https://open-meteo.com) (sin clave). Usa tu ubicación; sin ella, la ciudad del menú.
   Lo contesta la app directamente, sin modelo.
 - **Sitios cerca** («una farmacia por aquí») con los mapas de Apple.
-- **Buscar en internet** (noticias, resultados…) con titulares y Wikipedia, o con la API de Brave Search si pones una clave, y **abrir webs o búsquedas en Brave** («búscame en Brave recetas de lentejas»).
+- **Buscar en internet** (noticias, resultados…) con titulares y Wikipedia, o con la API de Brave Search si pones una clave, y **abrir webs**.
+- **Buscar en Brave sin claves**: «búscame en Brave quién ganó el Mundial» abre la búsqueda, lee la página por Accesibilidad y te la resume. Solo cuando lo pides así; si Brave muestra un captcha, lo resuelves tú.
 - **Mensajes de WhatsApp e iMessage** a tus contactos, siempre con confirmación por voz antes de enviar («¿Envío a Laura por WhatsApp: "llego en diez minutos"?» → «sí»).
 
 Habla con una **voz neuronal en castellano** generada en el propio Mac (Pocket TTS de Kyutai; hay ocho voces para elegir en el menú); mientras se descarga la primera vez, o si falla, usa la voz de Apple.
@@ -71,6 +72,12 @@ Una pregunta va al modelo grande cuando es larga o pide razonar o redactar («ex
 | `AgendaOrdenes.swift` | Consultar, mover y borrar eventos y recordatorios |
 | `Activacion.swift` | «Oye, asistente» |
 | `Ajustes.swift` | Ventana de ajustes |
+| `Calculos.swift` | Cuentas, unidades, la hora en otras ciudades y días que faltan, sin modelo |
+| `Conversacion.swift` | Micro abierto mientras contesta y unos segundos después, sin oírse a sí mismo |
+| `Recomendaciones.swift` | Películas, series, libros y juegos: una lista editable, porque los modelos se inventan títulos |
+| `Lectura.swift` | Pasa a palabras cifras, unidades y abreviaturas, y quita los signos que la voz no sabe leer |
+| `Saber.swift` | Reconoce preguntas de saber, quejas y «búscalo», y elige qué frases de cada fuente valen |
+| `BraveVentana.swift` | Buscar en Brave y leer los resultados sin claves |
 | `Mensajes.swift` | WhatsApp e iMessage con confirmación |
 | `Musica.swift` | Control de Música y Spotify por AppleScript |
 | `Spotify.swift` | Búsqueda en la API de Spotify (opcional) y credenciales en el Llavero |
@@ -147,6 +154,8 @@ Los scripts tienen que estar en esa misma carpeta, y se dice en voz alta lo que 
 
 Desactivado por defecto porque deja el micrófono abierto. Todo se procesa en el Mac: solo se transcribe cuando hay sonido, y lo que se oye antes de la palabra no se guarda ni se registra.
 
+En Ajustes puedes ponerle nombre («oye, Delamain»); también de voz: «te vas a llamar…». El transcriptor rompe los nombres raros, así que se comparan por parecido, y con «Enséñale a reconocerlo» guarda cómo le suena dicho por ti.
+
 ### Voz neuronal
 
 La primera vez que arranca descarga el modelo `spanish_24l` de [kyutai/pocket-tts-without-voice-cloning](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning) (~650 MB, a `~/Library/Application Support/Asistente/voz-es`) y lo adapta a mlx-audio-swift. Compílala en **Release** para el uso diario: en Debug MLX genera la voz unas 2-3 veces más despacio y tarda más en empezar a hablar.
@@ -159,9 +168,17 @@ Puedes lanzar una pregunta al arrancar y ver todo el flujo en la consola:
 Asistente.app/Contents/MacOS/Asistente --preguntar "¿Cuál es la capital de Australia?"
 ```
 
+Para probar respuestas sin voz ni micro y sin cerrar la copia abierta, `--contestar "pregunta" "otra"`.
+
 Para comparar voces, `--probar-voces <carpeta con .safetensors> <carpeta de salida>` graba la misma frase con cada una.
 
 Para ver solo la animación del notch, sin sonido ni modelos y sin cerrar la copia que tengas abierta, usa `--demo-isla`.
+
+## Diagnóstico
+
+- **«Esto ha ido mal…»** (menú, o de voz: «eso ha estado mal, era el 47») guarda la última respuesta con sus fuentes, su registro y su audio en `~/Library/Application Support/Asistente/Diagnostico/fallos`.
+- **Guardar el audio** (Ajustes, apagado por defecto): lo que oye en cada petición, corte o ruido ignorado. Solo en el Mac, siete días.
+- **Batería**: `Asistente.app/Contents/MacOS/Asistente --bateria Pruebas/bateria.json` repasa lo que alguna vez ha fallado; `--rapida`, solo lo que decide el código; `--solo "texto"`, unas pocas. Las herramientas no se ejecutan, solo se apuntan, pero las órdenes que resuelve el código (volumen, ventanas…) sí: no las pongas. Si existe `Diagnostico/bateria.json`, se pasa también: ahí van tus audios y lo que no quieras publicar.
 
 ## Lecciones aprendidas
 

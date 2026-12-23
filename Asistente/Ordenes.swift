@@ -57,7 +57,11 @@ enum Ordenes {
         }
         if es(t, #"^(que dia es( hoy)?|a que (dia )?estamos( hoy)?|que fecha es( hoy)?)$"#) { return Contestacion(texto: "Hoy es \(Fechas.decir(Date(), hora: false)).") }
         if let r = await Extensiones.intentar(t) { return Contestacion(texto: r) }
+        if let r = Recomendaciones.intentar(pregunta) { return Contestacion(texto: r) }
+        if let r = Calculos.intentar(pregunta) { return Contestacion(texto: r) }
         if let r = await Seleccion.intentar(pregunta, t) { return r }
+        if let r = await BraveVentana.intentar(pregunta) { return r }
+        if let r = Nombre.intentar(pregunta, t) { return Contestacion(texto: r) }
         if let r = Memoria.intentar(pregunta, t) { return Contestacion(texto: r) }
         if let r = Temporizadores.intentar(t) { return Contestacion(texto: r) }
         if let r = await Agenda.intentar(pregunta, t) { return Contestacion(texto: r) }

@@ -49,6 +49,12 @@ extension Agenda {
                 + r.prefix(5).map { $0.titulo + ($0.fecha.map { ", \(Fechas.decir($0))" } ?? "") }.joined(separator: "; ")
                 + (r.count > 5 ? "; y \(r.count - 5) más." : ".")
         }
+        // El modelo la leía mal ("desde las 14:30 hasta el final, tienes vacaciones").
+        let dia = #"(hoy|manana|pasado manana|el (lunes|martes|miercoles|jueves|viernes|sabado|domingo)|el \d{1,2}( de [a-z]+)?)"#
+        if Ordenes.es(t, "^(y )?(que|tengo|hay|dime que|cuentame que)( (eventos?|citas?|planes))? ?(tengo|hay|algo)?( \(dia))?( (en|para) (la|mi|el) (agenda|calendario))?( (para )?\(dia))?$"),
+           Ordenes.es(t, "\\b\(dia)\\b|agenda|calendario"), Ordenes.es(t, "tengo|hay") {
+            return await contar(Fechas.entender(t) ?? Date())
+        }
         let cosa = #"(recordatorio|evento|cita|reunión|reunion)"#
         if let que = Ordenes.captura(#"^(?:borra|elimina|quita|cancela|anula|bórrame)\s+(?:el|la|mi)\s+"# + cosa + #"\s+(?:de |del |con |para |que dice )?(?:la |el )?(.+)$"#, en: pregunta) {
             guard let a = await encontrar(que, recordatorio: t.contains("recordatorio")) else { return "No encuentro nada que se llame así." }
@@ -75,6 +81,28 @@ extension Agenda {
             return Confirmacion.pedir("¿Paso «\(a.titulo)» al \(Fechas.decir(nueva))?") { self.mover(a, a: nueva) }
         }
         return nil
+    }
+
+    /// La agenda de un día, dicha como la diría una persona.
+    private static func contar(_ fecha: Date) async -> String {
+        guard (try? await almacen.requestFullAccessToEvents()) == true else {
+            return "No tengo permiso para Calendario. Actívalo en Ajustes del Sistema, Privacidad y seguridad, Calendarios."
+        }
+        let cal = Calendar.current, inicio = cal.startOfDay(for: fecha), fin = cal.date(byAdding: .day, value: 1, to: inicio)!
+        let eventos = almacen.events(matching: almacen.predicateForEvents(withStart: inicio, end: fin, calendars: nil)).sorted { $0.startDate < $1.startDate }
+        let cuando = cal.isDateInToday(inicio) ? "Hoy" : cal.isDateInTomorrow(inicio) ? "Mañana" : "El \(Fechas.decir(inicio, hora: false))"
+        guard !eventos.isEmpty else { return "\(cuando) no tienes nada en el calendario." }
+        // Los festivos salen una vez por cada calendario que los tenga.
+        var vistos = Set<String>()
+        let todos = eventos.map { e -> String in
+            let titulo = e.title ?? "algo sin título"
+            // Los que duran todo el día o vienen de días antes no tienen hora que decir.
+            if e.isAllDay || e.startDate < inicio { return "\(titulo), todo el día" }
+            let hora = e.startDate.formatted(.dateTime.hour().minute().locale(.init(identifier: "es_ES")))
+            return "\(titulo), a \(hora.hasPrefix("1:") ? "la" : "las") \(hora)"
+        }.filter { vistos.insert($0).inserted }
+        let lista = todos.prefix(6)
+        return "\(cuando) tienes " + lista.joined(separator: "; ") + (todos.count > 6 ? "; y \(todos.count - 6) más." : ".")
     }
 
     private static func encontrar(_ que: String, recordatorio: Bool) async -> Apunte? {

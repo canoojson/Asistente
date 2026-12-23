@@ -110,6 +110,27 @@ actor VozNeural {
         }
     }
 
+    /// Para medir cómo lee: cada frase con cada temperatura, en .wav (luego se transcriben y se comparan).
+    /// Asistente --probar-lectura <salida> <voz> <temperaturas, con comas> <repeticiones> "frase"…
+    func lecturas(_ args: [String]) async throws {
+        let salida = URL(filePath: args[0]), voz = args[1]
+        let temperaturas = args[2].split(separator: ",").compactMap { Float($0) }, veces = Int(args[3]) ?? 1
+        let m = try await PocketTTSModel.fromModelDirectory(Self.carpeta)
+        modelo = m
+        cacheVoz = try MLX.loadArrays(url: Self.fichero(voz))
+        for (i, frase) in args[4...].enumerated() {
+            for t in temperaturas {
+                m.temp = t
+                for n in 0 ..< veces {
+                    var audio: [Float] = []
+                    for trozo in Self.frases(Self.paraVoz(frase)) { audio += try generar(trozo) }
+                    try AudioUtils.writeWavFile(samples: audio, sampleRate: Double(sampleRate),
+                                                fileURL: salida.appending(path: "\(i)_\(voz)_\(t)_\(n).wav"))
+                }
+            }
+        }
+    }
+
     private static func descargarSiFalta() async throws {
         let fm = FileManager.default
         let pesos = carpeta.appending(path: "model.safetensors")
@@ -233,34 +254,7 @@ actor VozNeural {
 
     // MARK: Texto
 
-    /// El modelo lee mal las cifras: se pasan a palabras ("17:30" → "diecisiete y treinta").
-    nonisolated static func paraVoz(_ texto: String) -> String {
-        let letras = NumberFormatter()
-        letras.locale = Locale(identifier: "es_ES")
-        letras.numberStyle = .spellOut
-        func enLetras(_ s: Substring) -> String {
-            guard let n = Int(s) else { return String(s) }
-            return letras.string(from: NSNumber(value: n)) ?? String(s)
-        }
-        var t = texto
-        func reemplazar(_ patron: String, _ cambio: ([Substring]) -> String) {
-            let regex = try! Regex(patron)
-            t = t.replacing(regex) { m in
-                cambio(m.output.compactMap { $0.substring })
-            }
-        }
-        // Horas: 17:30 → diecisiete y treinta; 9:00 → nueve en punto.
-        reemplazar(#"\b(\d{1,2}):(\d{2})\b"#) { g in
-            g[2] == "00" ? "\(enLetras(g[1])) en punto" : "\(enLetras(g[1])) y \(enLetras(g[2]))"
-        }
-        reemplazar(#"\b(\d{1,3})(?:\.(\d{3}))+\b"#) { g in g[0].replacingOccurrences(of: ".", with: "") } // 1.500 → 1500
-        reemplazar(#"\b(\d+)[.,](\d+)\b"#) { g in "\(enLetras(g[1])) coma \(enLetras(g[2]))" }
-        reemplazar(#"(\d+)\s*%"#) { g in "\(enLetras(g[1])) por ciento" }
-        reemplazar(#"(\d+)\s*(?:°C|ºC|°|º C)"#) { g in "\(enLetras(g[1])) grados" }
-        reemplazar(#"(\d+)\s*€"#) { g in "\(enLetras(g[1])) euros" }
-        reemplazar(#"\d+"#) { g in enLetras(g[0]) }
-        return t
-    }
+    nonisolated static func paraVoz(_ texto: String) -> String { Lectura.preparar(texto) }
 
     /// Trocea en frases para empezar a hablar en cuanto está la primera.
     /// Las frases largas se cortan también por las comas: el primer trozo, corto, sale en ~1 s.

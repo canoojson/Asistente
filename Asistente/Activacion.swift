@@ -17,28 +17,34 @@ final class Activacion {
     var alTerminar: (String) -> Void = { _ in }
     var medidor = Medidor()
 
+    /// Mientras aprende el nombre: le llega cada frase tal cual, y no se activa.
+    var aprendiendo: ((String) -> Void)?
+
     private(set) var encendida = false
     private var motor: AVAudioEngine?
     private var puerta: Puerta?
     private var analizador: SpeechAnalyzer?
     private var resultados: Task<Void, Never>?
     private var vigia: Task<Void, Never>?
+    private var reaperturas = 0
     private var activada = false
     private var orden = ""
     private var ultimoCambio = Date()
     private var desde = Date()
+    private var abierta = Date()
 
     /// Lo que va detrás de "oye, asistente"; nil si no se ha dicho.
     nonisolated static func trasLaPalabra(_ texto: String) -> String? {
         // Límite de palabra simple: con el normal, "pan.Oye" cuenta como una sola palabra.
         let r = /(?i)\b(?:oyes?|oye a|hoy|hey|ey|eh|hola)[\s,.!¡¿?]+asistent[ea]\b[\s,.:!?]*/.wordBoundaryKind(.simple)
-        guard let ultima = texto.matches(of: r).last else { return nil }
+        guard let ultima = texto.matches(of: r).last else { return Nombre.esPropio ? Nombre.tras(texto) : nil }
         return String(texto[ultima.range.upperBound...])
     }
 
     func encender() async {
         guard !encendida else { return }
         encendida = true
+        Grabadora.vaciar()
         do {
             let motor = AVAudioEngine()
             Microfono.usarIntegrado(en: motor)
@@ -47,7 +53,8 @@ final class Activacion {
             try Self.conectar(motor, a: puerta)
             try motor.start()
             self.motor = motor
-            print("👂 Atento a «oye, asistente»")
+            abierta = Date()
+            print("👂 Atento a «oye, asistente»\(Nombre.esPropio ? " y «oye, \(Nombre.actual)»" : "")")
         } catch {
             print("No puedo estar atento a la palabra: \(error)")
             apagar()
@@ -91,6 +98,10 @@ final class Activacion {
                     guard let self, !Task.isCancelled else { return }
                     let trozo = String(r.text.characters)
                     let todo = firme.isEmpty ? trozo : firme + " " + trozo
+                    if let aprendiendo = self.aprendiendo {
+                        if r.isFinal, trozo.contains(where: \.isLetter) { aprendiendo(trozo) }
+                        continue
+                    }
                     if r.isFinal { firme = todo }
                     self.oido(todo)
                     if r.isFinal, !self.activada, trozo.localizedCaseInsensitiveContains("asistent") {
@@ -112,6 +123,7 @@ final class Activacion {
         guard let resto = Self.trasLaPalabra(texto) else { return }
         if !activada {
             activada = true
+            Grabadora.vaciar(dejando: 3) // lo de antes de llamarle no se guarda
             desde = Date()
             ultimoCambio = Date()
             puerta?.siempreAbierta = true
@@ -131,7 +143,19 @@ final class Activacion {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(150))
                 guard let self else { return }
-                guard self.activada else { continue }
+                guard self.activada else {
+                    // Micro muerto (tras reposo, o al cambiar algo del audio): se abre otra vez, cada vez con más calma.
+                    let sinSonido = Date().timeIntervalSince(max(self.medidor.ultimoSonido ?? .distantPast, self.abierta))
+                    if sinSonido < 1 { self.reaperturas = 0 }
+                    if self.motor != nil, sinSonido > min(4 * pow(2, Double(self.reaperturas)), 120) {
+                        self.reaperturas += 1
+                        print("👂 El micro no da sonido; lo abro de nuevo")
+                        self.apagar()
+                        Task { await self.encender() }
+                        return
+                    }
+                    continue
+                }
                 let callado = min(Date().timeIntervalSince(self.ultimoCambio), self.puerta?.silencio ?? 0)
                 let vacia = self.orden.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).isEmpty
                 guard callado > (vacia ? 5 : 1.3) || Date().timeIntervalSince(self.desde) > 30 else { continue }
@@ -172,10 +196,13 @@ nonisolated final class Puerta: @unchecked Sendable {
     private var abierta = false
     private var ruido: Float = 0.1
     private var _siempre = false
+    private let margen: Float
 
-    init(conversor: Conversor, salida: AsyncStream<AnalyzerInput>.Continuation, medidor: Medidor,
+    /// `margen`: cuánto tiene que sobresalir del ruido de fondo para contar como voz.
+    init(conversor: Conversor, salida: AsyncStream<AnalyzerInput>.Continuation, medidor: Medidor, margen: Float = 0.18,
          alCallar: @escaping @Sendable () -> Void) {
         self.alCallar = alCallar
+        self.margen = margen
         self.conversor = conversor
         self.salida = salida
         self.medidor = medidor
@@ -193,8 +220,9 @@ nonisolated final class Puerta: @unchecked Sendable {
         let nivel = medidor.valor
         // El ruido de fondo se aprende: baja enseguida y sube muy despacio.
         ruido = nivel < ruido ? nivel : ruido + (nivel - ruido) * 0.005
-        let hayVoz = nivel > ruido + 0.18
+        let hayVoz = nivel > ruido + margen
         guard let listo = conversor.convertir(buffer) else { return }
+        Grabadora.recibir(listo)
         let pasa = cerrojo.withLock { () -> Bool in
             if hayVoz { ultimaVoz = Date() }
             return _siempre || Date().timeIntervalSince(ultimaVoz) < 1.2

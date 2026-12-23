@@ -261,6 +261,7 @@ nonisolated enum Tiempo {
             #"\bque tiempo (va|van|hace|hara|hay|habra|tenemos|tendremos|tendre|nos|dan)\b"#,
             #"\b(como|cual) (esta|estara|va a estar|es|sera) el (tiempo|clima)\b"#,
             #"^(dime |sabes )?(el tiempo|la prevision|el pronostico)\b(?! (que|libre|falta|perdido))"#,
+            #"^(y )?que (hace|hara|va a hacer) (hoy|manana|pasado manana|esta (tarde|noche)|este (finde|fin de semana)|el (lunes|martes|miercoles|jueves|viernes|sabado|domingo))$"#,
             #"\b(llover|llovera|llueve|lloviendo|nevar|nevara|nieva)\b"#,
             #"\b(hay|habra) (lluvia|tormenta|niebla|nieve)\b"#,
             #"\b(que temperatura|cuantos grados) (hace|hara|hay|habra|va a|van a|tenemos)\b"#,

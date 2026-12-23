@@ -21,7 +21,18 @@ nonisolated enum Registro {
     private static let maximoBytes = 2_000_000
     private static let salida = Mutex<FileHandle?>(abrir())
 
+    /// Lo último, a mano para acompañar a un fallo apuntado.
+    private static let recientes = Mutex<[(Date, String)]>([])
+
+    static func lineas(desde: Date) -> [String] {
+        recientes.withLock { $0.filter { $0.0 >= desde }.map { "\($0.0.formatted(.dateTime.hour().minute().second()))  \($0.1)" } }
+    }
+
     static func apuntar(_ texto: String) {
+        recientes.withLock { r in
+            r.append((Date(), texto))
+            if r.count > 300 { r.removeFirst(100) }
+        }
         let hora = Date().formatted(.verbatim("\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits):\(second: .twoDigits)",
                                               timeZone: .current, calendar: .current))
         salida.withLock { try? $0?.write(contentsOf: Data("\(hora)  \(texto)\n".utf8)) }
@@ -29,6 +40,8 @@ nonisolated enum Registro {
 
     /// Al arrancar, si ha crecido mucho, el anterior pasa a asistente.anterior.log.
     private static func abrir() -> FileHandle? {
+        // Las pruebas desde el terminal no se mezclan con lo que se le pregunta de verdad.
+        guard !CommandLine.arguments.contains(where: { ["--contestar", "--probar-lectura", "--probar-voces", "--probar-eco", "--bateria"].contains($0) }) else { return nil }
         let fm = FileManager.default
         try? fm.createDirectory(at: fichero.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let tamano = try? fichero.resourceValues(forKeys: [.fileSizeKey]).fileSize, tamano > maximoBytes {

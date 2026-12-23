@@ -14,7 +14,8 @@ enum ErrorTranscriptor: Error {
 }
 
 final class Transcriptor {
-    private let motorAudio = AVAudioEngine()
+    private var motorAudio = AVAudioEngine()
+    private var vigia: Task<Void, Never>?
     private var analizador: SpeechAnalyzer?
     private var continuacion: AsyncStream<AnalyzerInput>.Continuation?
     private var tareaResultados: Task<String, any Error>?
@@ -44,6 +45,7 @@ final class Transcriptor {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { throw ErrorTranscriptor.sinPermiso }
         medidor.reiniciar()
         oido = ""
+        Grabadora.vaciar()
         let modulo = crearModulo()
         let analizador = SpeechAnalyzer(modules: [modulo])
         
@@ -73,6 +75,22 @@ final class Transcriptor {
         Microfono.usarIntegrado(en: motorAudio)
         try Self.conectarMicrofono(motorAudio, a:continuacion, formato: formato, medidor: medidor)
         try motorAudio.start()
+        // Tras un rato parado (o al cambiar algo del audio) el motor puede arrancar sin dar sonido.
+        vigia = Task { [weak self] in
+            for _ in 0 ..< 2 {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !Task.isCancelled, let continuacion = self.continuacion, self.medidor.ultimoSonido == nil else { return }
+                print("El micro no da sonido; lo abro de nuevo")
+                self.motorAudio.inputNode.removeTap(onBus: 0)
+                self.motorAudio.stop()
+                self.motorAudio = AVAudioEngine()
+                Microfono.usarIntegrado(en: self.motorAudio)
+                do {
+                    try Self.conectarMicrofono(self.motorAudio, a: continuacion, formato: formato, medidor: self.medidor)
+                    try self.motorAudio.start()
+                } catch { print("No se pudo reabrir el micro: \(error)") }
+            }
+        }
     }
     
     /// Para de grabar y devuelve lo dicho. Si el analizador no acaba a tiempo, lo que se llevara oído.
@@ -102,6 +120,7 @@ final class Transcriptor {
     }
 
     private func pararMicro() {
+        vigia?.cancel()
         motorAudio.stop()
         medidor.valor = 0
         motorAudio.inputNode.removeTap(onBus: 0)
@@ -135,6 +154,7 @@ final class Transcriptor {
             let buffer = AVAudioPCMBuffer(copying: lectura)
             medidor.medir(buffer)
             if let salida = conversor.convertir(buffer) {
+                Grabadora.recibir(salida)
                 continuacion.yield(AnalyzerInput(buffer: salida))
             }
         }
