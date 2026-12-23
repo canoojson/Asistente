@@ -2,7 +2,7 @@
 
 Asistente de voz para macOS que sustituye a Siri y funciona **en local**: escucha, entiende, actúa y contesta hablando sin enviar tu voz ni tus peticiones a ningún servidor.
 
-Vive en la barra de menús. Mantienes pulsada la tecla 🎤 del teclado, hablas, sueltas y te responde en voz alta.
+Vive en la barra de menús. Mantienes pulsada la tecla 🎤 del teclado, hablas, sueltas y te responde en voz alta. También puedes **escribirle** (⌃⌥Espacio; contesta por escrito) o activar **«Oye, asistente»** en los ajustes. Las teclas se cambian en el menú → **Ajustes…**
 
 ## Qué sabe hacer
 
@@ -12,11 +12,19 @@ Vive en la barra de menús. Mantienes pulsada la tecla 🎤 del teclado, hablas,
 - **Volumen** del Mac.
 - **Recordatorios y calendario**: crear recordatorios con aviso, crear eventos y consultar la agenda de un día.
 - **Atajos**: ejecutar cualquier atajo de la app Atajos por su nombre.
-- **Temporizadores** que avisan en voz alta.
+- **Temporizadores** que avisan en voz alta («¿cuánto queda?», «cancela el temporizador»). Se pierden si cierras la app.
+- **Cambiar lo que hay**: «borra el recordatorio del pan», «mueve la cita del dentista al viernes a las cinco». Siempre pide confirmación antes.
+- **Texto seleccionado**: «resume esto», «tradúcelo al inglés», «corrige este texto»; después, «cópialo» o «sustitúyelo».
+- **El Mac**: modo oscuro, brillo, wifi, bloquear la pantalla, cerrar apps, colocar ventanas, batería, espacio libre y qué está gastando procesador. macOS no deja cambiar Bluetooth ni No molestar: abre su ajuste.
+- **Archivos**: «abre el PDF que descargué ayer», «busca el archivo presupuesto».
+- **El día a día**: «buenos días» (tiempo, agenda y recordatorios), titulares, «¿cuánto tardo en llegar a…?», «apunta que…» en Notas y correo sin leer de Mail.
+- **Spotify**: «pon mis me gusta», «pon mi lista de rock».
+- **Memoria**: «recuerda que soy celíaco», «¿qué sabes de mí?», «olvida que…». Se guarda en `~/Library/Application Support/Asistente/memoria.json`.
+- **Varias cosas a la vez**: «pon música, baja el brillo y avísame en 25 minutos».
 - **El tiempo**, ahora y a quince días, con [Open-Meteo](https://open-meteo.com) (sin clave). Usa tu ubicación; sin ella, la ciudad del menú.
   Lo contesta la app directamente, sin modelo.
 - **Sitios cerca** («una farmacia por aquí») con los mapas de Apple.
-- **Buscar en internet** (noticias, resultados…) con la API de Brave Search, y **abrir webs o búsquedas en Brave** («búscame en Brave recetas de lentejas»).
+- **Buscar en internet** (noticias, resultados…) con titulares y Wikipedia, o con la API de Brave Search si pones una clave, y **abrir webs o búsquedas en Brave** («búscame en Brave recetas de lentejas»).
 - **Mensajes de WhatsApp e iMessage** a tus contactos, siempre con confirmación por voz antes de enviar («¿Envío a Laura por WhatsApp: "llego en diez minutos"?» → «sí»).
 
 Habla con una **voz neuronal en castellano** generada en el propio Mac (Pocket TTS de Kyutai; hay ocho voces para elegir en el menú); mientras se descarga la primera vez, o si falla, usa la voz de Apple.
@@ -56,6 +64,13 @@ Una pregunta va al modelo grande cuando es larga o pide razonar o redactar («ex
 | `Microfono.swift` | Fija el micrófono integrado (evita que los AirPods pasen a modo llamada) |
 | `Cerebro.swift` | Elige modelo, instrucciones y sesiones de conversación |
 | `Herramientas.swift` | Las acciones que puede hacer el modelo y el freno contra bucles |
+| `Ordenes.swift` | Lo que se entiende por código, sin modelo: confirmaciones, temporizadores, memoria y extensiones |
+| `Mac.swift` | Aspecto, brillo, wifi, ventanas, archivos y estado del Mac |
+| `Seleccion.swift` | Trabajar con el texto seleccionado (modelo sin herramientas) |
+| `Resumen.swift` | Resumen del día, noticias, rutas, notas y correo |
+| `AgendaOrdenes.swift` | Consultar, mover y borrar eventos y recordatorios |
+| `Activacion.swift` | «Oye, asistente» |
+| `Ajustes.swift` | Ventana de ajustes |
 | `Mensajes.swift` | WhatsApp e iMessage con confirmación |
 | `Musica.swift` | Control de Música y Spotify por AppleScript |
 | `Spotify.swift` | Búsqueda en la API de Spotify (opcional) y credenciales en el Llavero |
@@ -114,7 +129,23 @@ No hace falta configurar nada: el asistente abre la búsqueda en la app de Spoti
 
 ### Búsqueda web (opcional)
 
-Para buscar en internet hace falta una clave de la [API de Brave Search](https://api-dashboard.search.brave.com) (tiene plan gratuito). Pégala en el menú, en **Configurar búsqueda web…**; se guarda en el Llavero. Sin clave solo consulta la Wikipedia, que no sirve para noticias ni datos de hoy.
+Para buscar en internet hace falta una clave de la [API de Brave Search](https://api-dashboard.search.brave.com) (tiene plan gratuito). Pégala en el menú, en **Configurar búsqueda web…**; se guarda en el Llavero. Sin clave usa titulares recientes de Google Noticias y la Wikipedia.
+
+### Extensiones
+
+Añade órdenes propias sin tocar el código: menú → **Extensiones…** abre la carpeta. Cada orden es un `.json` con las frases que la activan y lo que hace:
+
+```json
+{"frases": ["modo estudio"], "atajo": "Modo estudio"}
+{"frases": ["abre el aula virtual"], "abrir": "https://ejemplo.org"}
+{"frases": ["haz la copia"], "script": "copia.sh"}
+```
+
+Los scripts tienen que estar en esa misma carpeta, y se dice en voz alta lo que impriman. Se ejecutan con tus permisos: pon solo los que conozcas. Con un atajo puedes manejar también la casa (Casa/HomeKit) o los modos de concentración.
+
+### «Oye, asistente»
+
+Desactivado por defecto porque deja el micrófono abierto. Todo se procesa en el Mac: solo se transcribe cuando hay sonido, y lo que se oye antes de la palabra no se guarda ni se registra.
 
 ### Voz neuronal
 

@@ -143,7 +143,7 @@ final class Transcriptor {
 
 /// Convierte el audio del micro al formato que pide SpeechAnalyzer.
 /// Solo se usa desde el hilo de audio del tap, de uno en uno: por eso es seguro marcarlo @unchecked Sendable.
-nonisolated private final class Conversor: @unchecked Sendable {
+nonisolated final class Conversor: @unchecked Sendable {
     private let conversor: AVAudioConverter
     private let destino: AVAudioFormat
     private let proporcion: Double

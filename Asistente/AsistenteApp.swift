@@ -35,6 +35,9 @@ struct AsistenteApp: App {
             }
             Divider()
             Text("Modelo grande: \(estado.estadoModeloGrande)")
+            Button("Escribirle…") { estado.escribir() }
+            Button("Ajustes…") { VentanaAjustes.abrir(estado) }
+                .keyboardShortcut(",")
             Toggle("Abrir al iniciar sesión", isOn: $estado.abrirAlIniciar)
             Button(Spotify.configurado ? "Claves de Spotify… (puestas)" : "Claves de Spotify… (opcional)") {
                 Spotify.pedirCredenciales()
@@ -46,6 +49,7 @@ struct AsistenteApp: App {
                 ForEach(VozNeural.voces, id: \.id) { Text($0.nombre).tag($0.id) }
             }
             Button("Ciudad para el tiempo…") { Tiempo.pedirCiudad() }
+            Button("Extensiones…") { Extensiones.ensenarCarpeta() }
             Button("Ver registro") { Registro.ensenar() }
             Divider()
             Button("Salir") {

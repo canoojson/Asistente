@@ -13,11 +13,12 @@ struct VistaIsla: View {
     @Environment(\.accessibilityReduceMotion) private var menosMovimiento
     @State private var altoTexto: CGFloat = 0
     @State private var posicion = ScrollPosition(edge: .top)
+    @FocusState private var campo: Bool
 
     private static let altoMaximo: CGFloat = 200
 
     private var texto: String { modelo.conRespuesta ? modelo.respuesta : modelo.textoEnVivo }
-    private var conTexto: Bool { modelo.abierta && !texto.isEmpty }
+    private var conTexto: Bool { modelo.abierta && (modelo.escribiendo || !texto.isEmpty) }
 
     private var ancho: CGFloat {
         guard modelo.abierta else { return modelo.notch.width }
@@ -26,7 +27,7 @@ struct VistaIsla: View {
 
     private var alto: CGFloat {
         guard modelo.abierta else { return modelo.hayNotch ? modelo.notch.height : 0 }
-        return modelo.notch.height + (conTexto ? min(altoTexto, Self.altoMaximo) + 26 : 4)
+        return modelo.notch.height + (modelo.escribiendo ? 50 : conTexto ? min(altoTexto, Self.altoMaximo) + 26 : 4)
     }
 
     private var muelle: Animation {
@@ -42,14 +43,18 @@ struct VistaIsla: View {
             forma.fill(.black)
             VStack(spacing: 0) {
                 franja
-                contenido
+                if modelo.escribiendo { escritura } else { contenido }
             }
             .opacity(modelo.abierta ? 1 : 0)
             .clipShape(forma)
         }
         .frame(width: ancho, height: alto)
         .contentShape(forma)
-        .onTapGesture { modelo.alPulsar() }
+        .onTapGesture { punto in
+            if !modelo.escribiendo { modelo.alPulsar() }
+            // Escribiendo, solo cierra el lado de la ✕: pinchar junto al texto no debe perderlo.
+            else if punto.y < modelo.notch.height, punto.x > ancho / 2 { modelo.alCancelarEscritura() }
+        }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { modelo.rect = $0 }
         .animation(muelle, value: modelo.abierta)
         .animation(muelle, value: conTexto)
@@ -64,7 +69,7 @@ struct VistaIsla: View {
     /// Lo que asoma a los lados del notch.
     private var franja: some View {
         HStack(spacing: 0) {
-            Image(systemName: modelo.fase.iconoIsla)
+            Image(systemName: modelo.escribiendo ? "keyboard" : modelo.fase.iconoIsla)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(modelo.fase.colores[0])
                 .contentTransition(.symbolEffect(.replace))
@@ -87,6 +92,22 @@ struct VistaIsla: View {
         .padding(.horizontal, 10)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(modelo.fase.texto)
+    }
+
+    private var escritura: some View {
+        TextField("Pídeme algo…", text: Bindable(modelo).borrador)
+            .textFieldStyle(.plain)
+            .font(.system(size: 15, weight: .medium, design: .rounded))
+            .foregroundStyle(.white)
+            .focused($campo)
+            .frame(width: modelo.notch.width + 200)
+            .padding(.top, 10)
+            .onAppear { campo = true }
+            .onSubmit {
+                let t = modelo.borrador.trimmingCharacters(in: .whitespacesAndNewlines)
+                if t.isEmpty { modelo.alCancelarEscritura() } else { modelo.alEnviar(t) }
+            }
+            .onExitCommand { modelo.alCancelarEscritura() }
     }
 
     private var contenido: some View {

@@ -36,7 +36,11 @@ enum Fase {
 @Observable
 final class AppState {
     var fase = Fase.reposo {
-        didSet { if fase != oldValue { isla.cambiar(a: fase) } }
+        didSet {
+            guard fase != oldValue else { return }
+            isla.cambiar(a: fase)
+            ponerAtencion()
+        }
     }
     var escuchando: Bool { fase == .escuchando }
     var ultimaPregunta = ""
@@ -48,6 +52,19 @@ final class AppState {
     var abrirAlIniciar = Sistema.abrirAlIniciar {
         didSet { Sistema.abrirAlIniciar = abrirAlIniciar }
     }
+
+    /// Contestar a "oye, asistente" sin tocar la tecla.
+    var manosLibres = UserDefaults.standard.bool(forKey: "manosLibres") {
+        didSet {
+            UserDefaults.standard.set(manosLibres, forKey: "manosLibres")
+            ponerAtencion()
+        }
+    }
+    private let activacion = Activacion()
+    private var porPalabra = false
+    private var atencion: Task<Void, Never>?
+    /// La petición se ha escrito: la respuesta también, sin voz.
+    private var escrito = false
 
     var vozElegida = VozNeural.elegida {
         didSet { if vozElegida != oldValue { probarVoz(anterior: oldValue) } }
@@ -81,12 +98,35 @@ final class AppState {
         transcriptor.medidor = isla.modelo.medidorMicro
         transcriptor.alOir = { [isla] in isla.modelo.textoEnVivo = $0 }
         voz.medidor = isla.modelo.medidorVoz
+        Seleccion.trabajar = { [cerebro] in try await cerebro.trabajar($0, con: $1) }
         voz.alAvanzar = { [isla] in isla.modelo.progreso = $0 }
         isla.modelo.alPulsar = { [weak self] in
             guard let self else { return }
             if self.escuchando { self.cancelarEscucha() } else { self.callar() }
             self.isla.cerrar()
         }
+
+        activacion.medidor = isla.modelo.medidorMicro
+        activacion.alActivar = { [weak self] in
+            guard let self, self.fase == .reposo else { return }
+            self.porPalabra = true
+            self.escrito = false
+            self.isla.modelo.textoEnVivo = ""
+            self.fase = .escuchando
+            Musica.pausarParaEscuchar()
+            Ubicacion.actualizar()
+        }
+        activacion.alOir = { [isla] in isla.modelo.textoEnVivo = $0 }
+        activacion.alTerminar = { [weak self] orden in
+            guard let self, self.porPalabra else { return }
+            self.porPalabra = false
+            print("Has dicho (por la palabra): \(orden)")
+            self.fase = .pensando
+            self.pensar(sobre: orden)
+        }
+        isla.modelo.alEnviar = { [weak self] in self?.enviarEscrito($0) }
+        isla.modelo.alCancelarEscritura = { [isla] in isla.cerrar() }
+        KeyboardShortcuts.onKeyDown(for: .escribir) { [weak self] in self?.escribir() }
 
         Sistema.quedarmeSolo()
         Sistema.remapearTeclaMicro()
@@ -97,6 +137,7 @@ final class AppState {
             } catch {
                 print("No se pudo preparar el modelo de voz: \(error)")
             }
+            ponerAtencion()
             Ubicacion.pedirPermiso() // después del aviso del micro, no los dos a la vez
         }
         Task { [cerebro] in await cerebro.prepararModeloGrande() }
@@ -115,6 +156,7 @@ final class AppState {
             Task { [weak self] in
                 // Si estás hablando con él, espera a que acabe para avisar.
                 while let self, self.fase != .reposo { try? await Task.sleep(for: .seconds(1)) }
+                self?.escrito = false
                 self?.responderEnVoz(aviso)
             }
         }
@@ -135,6 +177,39 @@ final class AppState {
             guard let self, self.escuchando else { return }
             self.dejarDeEscuchar()
         }
+    }
+
+    /// Escucha la palabra solo en reposo: ni mientras habla él (se oiría a sí mismo) ni con la tecla.
+    private func ponerAtencion() {
+        atencion?.cancel()
+        if manosLibres && fase == .reposo {
+            atencion = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(600))
+                guard let self, !Task.isCancelled, self.manosLibres, self.fase == .reposo else { return }
+                await self.activacion.encender()
+            }
+        } else if !porPalabra {
+            activacion.apagar()
+        }
+    }
+
+    func escribir() {
+        guard !escuchando else { return }
+        respuesta?.cancel()
+        voz.callar()
+        fase = .reposo
+        Ubicacion.actualizar()
+        isla.escribir()
+    }
+
+    private func enviarEscrito(_ texto: String) {
+        respuesta?.cancel()
+        voz.callar()
+        escrito = true
+        print("Has escrito: \(texto)")
+        isla.modelo.textoEnVivo = texto
+        fase = .pensando
+        pensar(sobre: texto)
     }
 
     private var preguntasDePrueba: [String] = []
@@ -160,6 +235,9 @@ final class AppState {
         // Si estaba pensando o hablando, lo cortamos: manda lo nuevo.
         respuesta?.cancel()
         voz.callar()
+        escrito = false
+        porPalabra = false
+        activacion.apagar() // un solo micro abierto
         isla.modelo.textoEnVivo = ""
         fase = .escuchando
         Ubicacion.actualizar() // mientras hablas, para tenerla al contestar
@@ -187,6 +265,7 @@ final class AppState {
 
     private func cancelarEscucha() {
         tope?.cancel()
+        if porPalabra { porPalabra = false; activacion.apagar() }
         fase = .reposo
         encolar { [self] in transcriptor.descartar() }
         Musica.reanudarSiProcede()
@@ -235,13 +314,15 @@ final class AppState {
 
         respuesta = Task { [self] in
             let contestacion: String
+            var voz: String?
             do {
-                let (t, motor) = try await cerebro.responder(texto)
-                ultimoMotor = motor
-                print("Contesta: \(motor.rawValue)")
+                let c = try await cerebro.responder(texto)
+                ultimoMotor = c.motor
+                voz = c.voz
+                print("Contesta: \(c.motor.rawValue)")
                 // Si ha preparado un mensaje, la pregunta de confirmación la hacemos nosotros,
                 // con el texto exacto, en vez de fiarnos de cómo lo cuente el modelo.
-                contestacion = Mensajes.pendiente?.pregunta ?? t
+                contestacion = Mensajes.pendiente?.pregunta ?? c.texto
             } catch is CancellationError {
                 return
             } catch {
@@ -249,7 +330,7 @@ final class AppState {
                 contestacion = "Lo siento, no he podido contestar a eso."
             }
             guard !Task.isCancelled else { return }
-            await hablar(contestacion)
+            await hablar(contestacion, voz: voz)
         }
     }
 
@@ -257,13 +338,21 @@ final class AppState {
         respuesta = Task { [self] in await hablar(texto) }
     }
 
-    private func hablar(_ texto: String) async {
+    private func hablar(_ texto: String, voz dicho: String? = nil) async {
         let limpio = Self.paraLeer(texto)
         ultimaRespuesta = limpio
         isla.modelo.progreso = 0
+        // Tiempo para leerla: si la has escrito, no se oye, así que más.
+        isla.modelo.espera = escrito || dicho != nil ? min(max(6, Double(limpio.count) / 14), 40) : 4
+        if escrito {
+            isla.modelo.conRespuesta = true
+            fase = .reposo
+            Musica.reanudarSiProcede()
+            return
+        }
         print("Respuesta: \(limpio)")
         fase = .hablando
-        await voz.decir(limpio)
+        await voz.decir(dicho ?? limpio)
         guard !Task.isCancelled, fase == .hablando else { return }
         fase = .reposo
         Musica.reanudarSiProcede()

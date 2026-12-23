@@ -21,6 +21,13 @@ final class ModeloIsla {
     /// Parte de la respuesta ya leída en voz alta (0…1), para ir bajando el texto.
     var progreso = 0.0
     var ratonEncima = false
+    /// Con el campo de texto puesto, en vez de escuchando.
+    var escribiendo = false
+    var borrador = ""
+    /// Segundos que se queda la respuesta al acabar.
+    @ObservationIgnored var espera = 4.0
+    @ObservationIgnored var alEnviar: (String) -> Void = { _ in }
+    @ObservationIgnored var alCancelarEscritura: () -> Void = {}
     var notch = CGSize(width: 200, height: 32)
     /// Sin notch (pantalla externa) la isla cerrada no mide nada: baja del borde.
     var hayNotch = true
@@ -42,9 +49,10 @@ final class Isla {
 
     func cambiar(a fase: Fase) {
         cierre?.cancel()
+        dejarDeEscribir()
         if fase == .reposo {
             // Tras contestar, deja la respuesta un rato para acabar de leerla.
-            let espera = modelo.conRespuesta ? 4.0 : 0.0
+            let espera = modelo.conRespuesta ? modelo.espera : 0.0
             modelo.fase = .reposo
             cierre = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(espera))
@@ -61,9 +69,28 @@ final class Isla {
         }
     }
 
+    /// Abre la isla con un campo para escribir la petición.
+    func escribir() {
+        cierre?.cancel()
+        modelo.borrador = ""
+        modelo.fase = .reposo
+        modelo.escribiendo = true
+        desplegar()
+        panel?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Devuelve el teclado a la app que lo tenía.
+    private func dejarDeEscribir() {
+        guard modelo.escribiendo else { return }
+        modelo.escribiendo = false
+        panel?.orderOut(nil)
+        panel?.orderFrontRegardless()
+    }
+
     /// La cierra ya, sin dejar la respuesta a la vista.
     func cerrar() {
         cierre?.cancel()
+        dejarDeEscribir()
         cierre = Task { [weak self] in await self?.replegar() }
     }
 
@@ -131,7 +158,11 @@ final class Isla {
 }
 
 private final class PanelIsla: NSPanel {
+    private let modelo: ModeloIsla
+    override var canBecomeKey: Bool { modelo.escribiendo }
+
     init(modelo: ModeloIsla) {
+        self.modelo = modelo
         super.init(contentRect: CGRect(origin: .zero, size: Isla.tamano),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isOpaque = false

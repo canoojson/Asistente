@@ -252,7 +252,8 @@ nonisolated enum Fechas {
     /// Lo calcula el código porque el modelo pequeño se equivoca (para "mañana" daba el día 1).
     static func entender(_ texto: String, hoy: Date = Date()) -> Date? {
         if let fecha = leer(texto) { return fecha }
-        let t = Apps.normalizar(texto)
+        // La hora fuera: en "el viernes a las 5", el 5 no es el día.
+        let t = Apps.normalizar(texto).replacingOccurrences(of: patronHora, with: " ", options: .regularExpression)
         let cal = Calendar.current
         let inicio = cal.startOfDay(for: hoy)
         func dentroDe(_ n: Int) -> Date? { cal.date(byAdding: .day, value: n, to: inicio) }
@@ -301,7 +302,7 @@ nonisolated enum Fechas {
 
 @MainActor
 enum Agenda {
-    private static let almacen = EKEventStore()
+    static let almacen = EKEventStore()
 
     static func crearRecordatorio(_ titulo: String, cuando: Date?) async -> String {
         guard (try? await almacen.requestFullAccessToReminders()) == true else {
@@ -465,12 +466,8 @@ nonisolated struct PonerTemporizador: Tool {
         if let alto = try await Turno.permitir("\(name): \(arguments)") { return alto }
         let segundos = max(arguments.segundos, 1)
         let motivo = arguments.motivo
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(segundos))
-            Herramientas.avisar("Ha terminado el temporizador" + (motivo.map { ": \($0)" } ?? "") + ".")
-        }
-        let duracion = Duration.seconds(segundos).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide)
-            .locale(.init(identifier: "es_ES")))
+        await Temporizadores.poner(segundos: segundos, motivo: motivo)
+        let duracion = await Temporizadores.decir(segundos)
         return "Temporizador de \(duracion) en marcha."
     }
 }

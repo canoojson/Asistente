@@ -75,6 +75,63 @@ enum SpotifyVentana {
         return Resultado(uri: lista[mejor].uri, titulo: lista[mejor].titulo)
     }
 
+    // MARK: Tus me gusta y tus listas
+
+    /// "pon mis me gusta", "pon mi lista de rock": no salen en la búsqueda, hay que pulsar su play.
+    static func intentar(_ t: String) async -> String? {
+        let gusta = Ordenes.es(t, #"^(pon|ponme|reproduce) (mis |las |los |mi lista de )?(me gusta|canciones que me gustan|favoritas|canciones favoritas|favoritos)( en spotify| de spotify)?$"#)
+        let lista = Ordenes.captura(#"^(?:pon|ponme|reproduce) mi (?:lista|playlist)(?: de)? (.+?)(?: en spotify)?$"#, en: t)
+        guard gusta || lista != nil, instalado else { return nil }
+        guard Mac.permisoAccesibilidad() else { return Mac.sinAccesibilidad }
+        let antes = NSWorkspace.shared.frontmostApplication
+        let anterior = zona().flatMap(titular)
+        NSWorkspace.shared.open(URL(string: "spotify:collection:tracks")!)
+        if let lista {
+            // Está en la barra lateral de la biblioteca: "Rock Lista • Fulanito".
+            var boton: AXUIElement?
+            for _ in 0..<20 where boton == nil {
+                try? await Task.sleep(for: .milliseconds(200))
+                boton = ventana().flatMap { v in primero(v) { atributo($0, "AXRole") as? String == "AXButton"
+                    && Apps.normalizar(atributo($0, "AXTitle") as? String ?? "").hasPrefix(lista) } }
+            }
+            guard let boton else { return "No veo una lista tuya que se llame \(lista)." }
+            AXUIElementPerformAction(boton, kAXPressAction as CFString)
+        }
+        for i in 0..<25 {
+            try? await Task.sleep(for: .milliseconds(200))
+            // El play de la cabecera es el botón que nombra el título de la página, sea cual sea el idioma.
+            guard let z = zona(), let titulo = titular(z), titulo != anterior || i > 6,
+                  lista.map({ Apps.normalizar(titulo).hasPrefix($0) }) ?? true,
+                  let play = primero(z, { atributo($0, "AXRole") as? String == "AXButton" && (atributo($0, "AXTitle") as? String ?? "").contains(titulo) })
+            else { continue }
+            AXUIElementPerformAction(play, kAXPressAction as CFString)
+            Musica.tocadaEnEsteTurno = true
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Reproductor.spotify.sonando { Reproductor.spotify.ordenar("play") } // si ya estaba puesta, el botón la pausa
+            if let app = antes?.bundleURL, antes?.bundleIdentifier != Reproductor.spotify.bundleID {
+                _ = try? await NSWorkspace.shared.openApplication(at: app, configuration: .init())
+            }
+            return "Suena \(titulo)."
+        }
+        return "Te he abierto Spotify, pero no he encontrado el botón de reproducir."
+    }
+
+    private static func ventana() -> AXUIElement? {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: Reproductor.spotify.bundleID).first else { return nil }
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 1)
+        return (atributo(ax, "AXWindows") as? [AXUIElement])?.first { zonaPrincipal($0) != nil }
+    }
+    private static func zona() -> AXUIElement? { ventana().flatMap(zonaPrincipal) }
+    private static func titular(_ z: AXUIElement) -> String? {
+        primero(z) { atributo($0, "AXRole") as? String == "AXHeading" }.flatMap { atributo($0, "AXTitle") as? String }
+    }
+    private static func primero(_ e: AXUIElement, _ vale: (AXUIElement) -> Bool) -> AXUIElement? {
+        if vale(e) { return e }
+        for h in atributo(e, "AXChildren") as? [AXUIElement] ?? [] { if let r = primero(h, vale) { return r } }
+        return nil
+    }
+
     // MARK: Leer la ventana
 
     private static func enlaces(_ tipo: Spotify.Tipo) -> [(uri: String, titulo: String, detalle: String)] {

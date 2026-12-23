@@ -62,9 +62,13 @@ nonisolated enum Buscador {
                 print("Brave Search falló (\(error)); pruebo con Wikipedia")
             }
         }
+        // Sin clave: titulares recientes (sirven para lo de hoy) y Wikipedia (para lo demás).
+        let titulares = await Noticias.titulares(consulta, maximo: 4)
         do {
-            return try await wikipedia(consulta)
+            let wiki = try await wikipedia(consulta)
+            return titulares.isEmpty ? wiki : recortar("Titulares recientes: " + titulares.joined(separator: "; ") + ".\n" + wiki)
         } catch {
+            if !titulares.isEmpty { return recortar("Titulares recientes: " + titulares.joined(separator: "; ") + ".") }
             print("Wikipedia falló: \(error)")
             return "No he podido buscar en internet ahora mismo."
         }
